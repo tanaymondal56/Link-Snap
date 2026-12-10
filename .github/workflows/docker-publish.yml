@@ -199,7 +199,7 @@ jobs:
             VITE_DOMAIN=${{ secrets.VITE_DOMAIN }}
             VITE_API_URL=/api
       - name: Install cosign
-        uses: sigstore/cosign-installer@v4.1.0
+        uses: sigstore/cosign-installer@v4.1.2
 
       - name: Sign image with cosign (keyless)
         if: github.event_name != 'pull_request' # nothing is pushed on PRs
@@ -269,7 +269,7 @@ jobs:
             type=gha,scope=backend-master
           cache-to: type=gha,mode=max,scope=backend-${{ github.ref_name }}
       - name: Install cosign
-        uses: sigstore/cosign-installer@v4.1.0
+        uses: sigstore/cosign-installer@v4.1.2
 
       - name: Sign image with cosign (keyless)
         if: github.event_name != 'pull_request' # nothing is pushed on PRs
@@ -419,7 +419,7 @@ jobs:
       - name: Set up kubectl
         uses: azure/setup-kubectl@v5
         with:
-          version: 'v1.36.2'
+          version: 'v1.37.1'
 
       - name: Configure kubectl
         env:
@@ -446,12 +446,12 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/.local/bin/kustomize
-          key: kustomize-bin-v5.8.1-amd64
+          key: kustomize-bin-v5.8.3-amd64
 
       - name: Install kustomize
         if: steps.kustomize-cache.outputs.cache-hit != 'true'
         run: |
-          KUSTOMIZE_VERSION=v5.8.1
+          KUSTOMIZE_VERSION=v5.8.3
           curl -sSfL "https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2F${KUSTOMIZE_VERSION}/kustomize_${KUSTOMIZE_VERSION}_linux_amd64.tar.gz" \
             | tar -xz -C "$HOME/.local/bin"
           kustomize version
@@ -531,7 +531,7 @@ jobs:
       - name: Set up kubectl
         uses: azure/setup-kubectl@v5
         with:
-          version: 'v1.36.2'
+          version: 'v1.37.1'
 
       - name: Configure kubectl
         env:
@@ -558,12 +558,12 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/.local/bin/kustomize
-          key: kustomize-bin-v5.8.1-amd64
+          key: kustomize-bin-v5.8.3-amd64
 
       - name: Install kustomize
         if: steps.kustomize-cache.outputs.cache-hit != 'true'
         run: |
-          KUSTOMIZE_VERSION=v5.8.1
+          KUSTOMIZE_VERSION=v5.8.3
           curl -sSfL "https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2F${KUSTOMIZE_VERSION}/kustomize_${KUSTOMIZE_VERSION}_linux_amd64.tar.gz" \
             | tar -xz -C "$HOME/.local/bin"
           kustomize version

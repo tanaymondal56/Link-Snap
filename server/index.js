@@ -172,7 +172,7 @@ app.use(helmet({
       styleSrc: ["'self'", "'unsafe-inline'"], // Required for inline styles
       imgSrc: ["'self'", "data:", "https:"],
       mediaSrc: ["'self'", "data:"],
-      connectSrc: [
+      connectSrc: new Set([
         ...dynamicConnectSrc,
         'https://challenges.cloudflare.com',
         'https://checkout.razorpay.com',
@@ -181,7 +181,7 @@ app.use(helmet({
         'https://razorpay.com',
         'https://cloudflareinsights.com',
         'https://static.cloudflareinsights.com',
-      ],
+      ]),
       fontSrc: ["'self'", "https:", "data:"],
       frameSrc: ["'self'", 'https://challenges.cloudflare.com', 'https://checkout.razorpay.com', 'https://api.razorpay.com', 'https://*.razorpay.com', 'https://razorpay.com'],
       objectSrc: ["'none'"],

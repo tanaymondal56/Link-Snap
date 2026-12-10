@@ -480,5 +480,3 @@ export const TeapotPage = () => {
   );
 };
 
-export default { CreditsPage, TimelinePage, ThanksPage, DevNullPage, Funny404Page, TeapotPage };
-

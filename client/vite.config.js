@@ -1,6 +1,6 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
-// import checker from 'vite-plugin-checker'
+import checker from 'vite-plugin-checker'
 import { VitePWA } from 'vite-plugin-pwa'
 import viteCompression from 'vite-plugin-compression'
 import tailwindcss from '@tailwindcss/vite'
@@ -46,13 +46,20 @@ export default defineConfig(async ({ mode }) => {
 
   // Load dev plugins only in development
   const devPlugins = isDev ? [
-    // checker({
-    //   eslint: {
-    //     lintCommand: 'eslint "./src/**/*.{js,jsx}"',
-    //     useFlatConfig: true,
-    //   },
-    //   overlay: true,
-    // }),
+    checker({
+      enableBuild: false,
+      eslint: {
+        lintCommand: 'eslint "./src/**/*.{js,jsx}"',
+        dev: {
+          debounceMs: 300,
+        },
+      },
+      overlay: {
+        initialIsOpen: 'error',
+        badge: true,
+        devtools: 'auto',
+      },
+    }),
   ] : []
 
   return {
@@ -210,6 +217,29 @@ export default defineConfig(async ({ mode }) => {
           launch_handler: { client_mode: 'focus-existing' },
           start_url: '/',
           scope: '/',
+          shortcuts: [
+            {
+              name: 'Overview',
+              short_name: 'Overview',
+              description: 'Open your Link Snap dashboard overview',
+              url: '/dashboard/overview',
+              icons: [{ src: 'pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
+            },
+            {
+              name: 'My Links',
+              short_name: 'Links',
+              description: 'Manage and shorten your links',
+              url: '/dashboard/links',
+              icons: [{ src: 'pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
+            },
+            {
+              name: 'Analytics',
+              short_name: 'Analytics',
+              description: 'View link click analytics',
+              url: '/dashboard/analytics',
+              icons: [{ src: 'pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
+            },
+          ],
           icons: [
             {
               src: 'pwa-64x64.png',
@@ -244,8 +274,8 @@ export default defineConfig(async ({ mode }) => {
       modulePreload: {
         polyfill: true,
       },
-      // Optimize chunk splitting for better caching
-      rollupOptions: {
+      // Optimize chunk splitting for better caching (Vite 8 Rolldown native options)
+      rolldownOptions: {
         output: {
           manualChunks: (id) => {
             // Vendor chunks
@@ -282,12 +312,12 @@ export default defineConfig(async ({ mode }) => {
       },
       // Optimize chunk size warnings
       chunkSizeWarningLimit: 1000,
-      // Use the faster default minifier to avoid terser timing overhead
-      minify: 'esbuild',
+      // Use Vite 8 native Oxc JS minifier and LightningCSS for faster, smaller builds
+      minify: 'oxc',
       // CSS code splitting for better caching
       cssCodeSplit: true,
-      // Smaller chunk size for better parallel loading
-      cssMinify: 'esbuild',
+      // Native LightningCSS minification
+      cssMinify: 'lightningcss',
       // Optimize assets
       assetsInlineLimit: 4096, // Inline assets < 4kb as base64
       // Source maps for production debugging (optional)
