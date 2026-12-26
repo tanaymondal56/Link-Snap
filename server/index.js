@@ -57,7 +57,9 @@ import { stopBanScheduler } from './services/banScheduler.js';
 import { startCronJobs, stopCronJobs } from './services/cronService.js';
 import compression from 'compression';
 import mongoose from 'mongoose';
-mongoose.set('sanitizeFilter', true);
+// Do NOT enable global mongoose.set('sanitizeFilter', true): it wraps trusted
+// server-side operators ($ne, $exists, $gt, $in, $expr) in { $eq: ... } and
+// breaks queries such as DBSC registration. Untrusted input is sanitized by mongoSanitize.
 import { connectRedis, checkRedisConnection, disconnectRedis, isRedisConfigured } from './config/redis.js';
 import { seedBloomFilters } from './services/bloomFilterService.js';
 

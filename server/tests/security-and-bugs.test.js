@@ -1,6 +1,9 @@
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import mongoose from 'mongoose';
+import Session from '../models/Session.js';
 import { safeCompare } from '../utils/cryptoUtils.js';
 import { decodeSearchHashesResponse, readVarint } from '../utils/protoDecoder.js';
 import { mongoSanitize } from '../middleware/sanitizer.js';
@@ -277,5 +280,25 @@ describe('hashOtp, urlSecurity & interstitial confirmation tokens', () => {
     assert.equal(verifyInterstitialConfirmToken('other999', token), false);
     const expired = createInterstitialConfirmToken('abc123', Math.floor(Date.now() / 1000) - 10);
     assert.equal(verifyInterstitialConfirmToken('abc123', expired), false);
+  });
+
+  it('casts DBSC atomic registration filter without sanitizeFilter CastError', () => {
+    const indexSrc = fs.readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+    assert.doesNotMatch(indexSrc, /^\s*mongoose\.set\(['"]sanitizeFilter['"]\s*,\s*true\)/m);
+
+    const query = Session.findOneAndUpdate(
+      {
+        _id: new mongoose.Types.ObjectId(),
+        dbscChallenge: 'nonce-123',
+        $or: [{ dbscPublicKeyJwk: null }, { dbscPublicKeyJwk: { $exists: false } }],
+        dbscEnforced: { $ne: true },
+      },
+      { $set: { dbscEnforced: true } },
+      { returnDocument: 'after' }
+    );
+    query._castConditions();
+    assert.equal(query.error(), undefined);
+    assert.deepEqual(query.getFilter().dbscEnforced, { $ne: true });
+    assert.deepEqual(query.getFilter().$or[1], { dbscPublicKeyJwk: { $exists: false } });
   });
 });
