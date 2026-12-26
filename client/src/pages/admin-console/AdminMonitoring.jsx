@@ -18,6 +18,7 @@ import BentoCard from '../../components/admin-console/ui/BentoCard';
 import showToast from '../../utils/toastUtils';
 import { useAuth } from '../../context/AuthContext';
 import SystemEnvironmentCard from '../../components/admin/SystemEnvironmentCard';
+import { AdminMonitoringSkeleton } from '../../components/ui/Skeletons';
 
 const AdminMonitoring = () => {
   const { isAuthChecking } = useAuth();
@@ -26,15 +27,20 @@ const AdminMonitoring = () => {
   const [deepHealth, setDeepHealth] = useState(null);
   const [loading, setLoading] = useState(true);
   const [lastChecked, setLastChecked] = useState(null);
-  const hasFetched = useRef(false); // Prevent double-fetch in StrictMode
+  const abortControllerRef = useRef(null);
 
   const checkHealth = useCallback(async (showSuccessToast = false) => {
+    abortControllerRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
     setLoading(true);
     try {
       const [basicRes, deepRes] = await Promise.allSettled([
-        api.get('/health'),
-        api.get('/health/deep'),
+        api.get('/health', { signal: controller.signal }),
+        api.get('/health/deep', { signal: controller.signal }),
       ]);
+
+      if (controller.signal.aborted) return;
 
       if (basicRes.status === 'fulfilled') {
         setHealth(basicRes.value.data);
@@ -53,18 +59,24 @@ const AdminMonitoring = () => {
       if (showSuccessToast) {
         showToast.success('Health status updated');
       }
-    } catch {
+    } catch (err) {
+      if (err.name === 'CanceledError' || err.code === 'ERR_CANCELED' || controller.signal.aborted) {
+        return;
+      }
       showToast.error('Failed to check health');
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) {
+        setLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
-    if (activeTab === 'health' && !hasFetched.current && !isAuthChecking) {
-      hasFetched.current = true;
-      checkHealth(false); // Don't show toast on initial mount
-    }
+    if (activeTab !== 'health' || isAuthChecking) return;
+    checkHealth(false); // Don't show toast on initial mount
+    return () => {
+      abortControllerRef.current?.abort();
+    };
   }, [activeTab, checkHealth, isAuthChecking]);
 
   const getStatusColor = (status) => {
@@ -145,6 +157,10 @@ const AdminMonitoring = () => {
               </button>
             </div>
 
+            {loading && !health && !deepHealth ? (
+              <AdminMonitoringSkeleton />
+            ) : (
+              <>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
               {/* API Status */}
               <BentoCard title="API Server" icon={Server}>
@@ -209,6 +225,8 @@ const AdminMonitoring = () => {
                  </p>
                )}
               </BentoCard>
+              </>
+            )}
            </div>
         )}
 

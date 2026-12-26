@@ -1,5 +1,4 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { createPortal } from 'react-dom';
 import {
   X,
   Link as LinkIcon,
@@ -24,12 +23,12 @@ import {
 import api from '../api/axios';
 import showToast from '../utils/toastUtils';
 import { getDomain } from '../utils/urlHelper';
-import { useScrollLock } from '../hooks/useScrollLock';
 import { Link } from 'react-router';
 import { ProBadge } from './subscription/PremiumField';
 import { usePremiumField } from '../hooks/usePremiumField';
 import DeviceTargetingSection from './DeviceTargetingSection';
 import TimeRoutingSection from './TimeRoutingSection';
+import AppDialog from './ui/AppDialog';
 import { toInputDateTime } from '../utils/dateUtils';
 
 // Expiration presets for edit mode (includes 'keep' option)
@@ -180,10 +179,15 @@ const EditLinkModal = ({ isOpen, onClose, onSuccess, link }) => {
     setShowBottomArrow(scrollTop + clientHeight < scrollHeight - 20);
   }, []);
 
-  // Check scroll when tab changes
+  // Check scroll when tab or open state changes
   useEffect(() => {
-    setTimeout(checkScroll, 100);
-  }, [activeTab, checkScroll]);
+    if (!isOpen) return;
+    const t = setTimeout(() => {
+      checkScroll();
+      checkTabScroll();
+    }, 100);
+    return () => clearTimeout(t);
+  }, [activeTab, isOpen, checkScroll, checkTabScroll]);
 
   // Calculate badges/indicators
   const settingsActive =
@@ -193,9 +197,6 @@ const EditLinkModal = ({ isOpen, onClose, onSuccess, link }) => {
   const targetingActive =
     (deviceRedirects.enabled && deviceRedirects.rules.length > 0) ||
     (timeRedirects.enabled && timeRedirects.rules.length > 0);
-
-  // Scroll Lock
-  useScrollLock(isOpen);
 
   // Initialize form with link data
   useEffect(() => {
@@ -399,15 +400,18 @@ const EditLinkModal = ({ isOpen, onClose, onSuccess, link }) => {
     setCustomAlias(value.slice(0, 20));
   };
 
-  if (!isOpen || !link) return null;
-
-  return createPortal(
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 backdrop-blur-sm bg-gray-900/80">
-      <div
-        data-modal-content
-        className="relative w-full max-w-2xl bg-gray-900 border border-gray-800 rounded-2xl shadow-xl max-h-[90dvh] flex flex-col overflow-hidden overscroll-contain"
-        onClick={(e) => e.stopPropagation()}
-      >
+  return (
+    <AppDialog
+      isOpen={Boolean(isOpen && link)}
+      onClose={onClose}
+      titleId="edit-link-modal-title"
+      maxWidthClass="max-w-2xl"
+    >
+      {link && (
+        <div
+          data-modal-content
+          className="relative w-full bg-gray-900 border border-gray-800 rounded-2xl shadow-xl max-h-[90dvh] flex flex-col overflow-hidden overscroll-contain"
+        >
         {/* Header */}
         <div className="flex items-center justify-between p-6 border-b border-gray-800 shrink-0">
           <div className="flex items-center gap-3">
@@ -415,7 +419,10 @@ const EditLinkModal = ({ isOpen, onClose, onSuccess, link }) => {
               <Edit3 size={20} className="text-white" />
             </div>
             <div>
-              <h2 className="text-xl font-bold bg-clip-text text-transparent bg-gradient-to-r from-blue-400 to-purple-400">
+              <h2
+                id="edit-link-modal-title"
+                className="text-xl font-bold bg-clip-text text-transparent bg-gradient-to-r from-blue-400 to-purple-400"
+              >
                 Edit Link
               </h2>
               <p className="text-sm text-gray-400">
@@ -424,10 +431,12 @@ const EditLinkModal = ({ isOpen, onClose, onSuccess, link }) => {
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
+            aria-label="Close modal"
             className="p-2 text-gray-400 hover:text-white bg-gray-800/50 hover:bg-gray-800 rounded-full transition-colors"
           >
-            <X size={20} />
+            <X size={20} aria-hidden="true" />
           </button>
         </div>
 
@@ -997,12 +1006,14 @@ const EditLinkModal = ({ isOpen, onClose, onSuccess, link }) => {
         {/* Footer */}
         <div className="p-6 border-t border-gray-800 shrink-0 flex items-center justify-end gap-3 bg-gray-900/95 rounded-b-2xl">
           <button
+            type="button"
             onClick={onClose}
             className="px-5 py-2.5 text-gray-300 hover:text-white font-medium hover:bg-gray-800 rounded-xl transition-colors"
           >
             Cancel
           </button>
           <button
+            type="button"
             onClick={handleSubmit}
             disabled={
               isSaving ||
@@ -1030,9 +1041,9 @@ const EditLinkModal = ({ isOpen, onClose, onSuccess, link }) => {
             )}
           </button>
         </div>
-      </div>
-    </div>,
-    document.body
+        </div>
+      )}
+    </AppDialog>
   );
 };
 

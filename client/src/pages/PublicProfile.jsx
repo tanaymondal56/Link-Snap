@@ -8,7 +8,6 @@ import {
   Globe,
   Mail,
   MessageCircle,
-  Loader2,
   QrCode,
   Share2,
   Copy,
@@ -26,6 +25,7 @@ import api from '../api/axios';
 import { useQrWorker } from '../hooks/useQrWorker';
 import { exportQrCode } from '../utils/qrExport';
 import { sanitizeHref } from '../utils/urlHelper';
+import { PublicProfileSkeleton } from '../components/ui/Skeletons';
 
 // Theme configurations with modern gradients
 const THEMES = {
@@ -393,16 +393,7 @@ export default function PublicProfile() {
       : {};
 
   if (loading) {
-    return (
-      <div className="min-h-screen bg-gradient-to-br from-slate-950 via-slate-900 to-slate-950 flex items-center justify-center">
-        <div className="flex flex-col items-center gap-4">
-          <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-violet-500 to-indigo-600 flex items-center justify-center animate-pulse">
-            <LinkIcon className="w-8 h-8 text-white" />
-          </div>
-          <Loader2 className="w-6 h-6 text-violet-400 animate-spin" />
-        </div>
-      </div>
-    );
+    return <PublicProfileSkeleton />;
   }
 
   if (error) {

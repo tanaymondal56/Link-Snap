@@ -14,7 +14,6 @@ import {
   Gift,
   Flame,
   Heart,
-  Loader2,
   AlertCircle,
   MessageSquare,
 } from 'lucide-react';
@@ -22,6 +21,7 @@ import LazyPullToRefresh from '../components/LazyPullToRefresh';
 const FeedbackModal = lazy(() => import('../components/FeedbackModal'));
 import api from '../api/axios';
 import { formatDate } from '../utils/dateUtils';
+import { ChangelogSkeleton } from '../components/ui/Skeletons';
 
 // Map icon names to actual Lucide components
 const iconMap = {
@@ -47,14 +47,20 @@ const Changelog = () => {
   const [filterType, setFilterType] = useState('all'); // all, major, minor, patch, initial
   const [showFeedbackModal, setShowFeedbackModal] = useState(false);
   const searchInputRef = useRef(null);
+  const abortControllerRef = useRef(null);
 
   // Fetch changelogs (reusable — avoids full page reload)
   const fetchChangelogs = useCallback(async () => {
+    abortControllerRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
     try {
       setLoading(true);
       setError(null);
       // Fetch all changelogs (max 50 per page - sufficient for most cases)
-      const { data } = await api.get('/changelog?limit=50');
+      const { data } = await api.get('/changelog?limit=50', {
+        signal: controller.signal,
+      });
       // Handle new paginated response format
       const changelogsData = data.changelogs || data;
       // Map icon strings to components
@@ -64,15 +70,23 @@ const Changelog = () => {
       }));
       setReleases(processed);
     } catch (err) {
+      if (err.name === 'CanceledError' || err.code === 'ERR_CANCELED' || controller.signal.aborted) {
+        return;
+      }
       console.error('Failed to fetch changelogs:', err);
       setError('Failed to load changelog');
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) {
+        setLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
     fetchChangelogs();
+    return () => {
+      abortControllerRef.current?.abort();
+    };
   }, [fetchChangelogs]);
 
   // SEO: Set document title
@@ -387,12 +401,7 @@ const Changelog = () => {
             <div className="absolute left-8 top-0 bottom-0 w-px bg-gradient-to-b from-purple-500 via-blue-500 to-transparent hidden sm:block" />
 
             {/* Loading State */}
-            {loading && (
-              <div className="flex flex-col items-center justify-center py-20">
-                <Loader2 className="w-10 h-10 text-purple-400 animate-spin mb-4" />
-                <p className="text-gray-400">Loading changelog...</p>
-              </div>
-            )}
+            {loading && <ChangelogSkeleton />}
 
             {/* Error State */}
             {!loading && error && (

@@ -1,11 +1,11 @@
 import { useState, useEffect } from 'react';
-import { createPortal } from 'react-dom';
 import {
   X,
   History,
   MessageSquare,
   ShieldAlert,
   CheckCircle,
+  XCircle,
   Clock,
   User,
   Phone,
@@ -18,13 +18,11 @@ import {
 } from 'lucide-react';
 import api from '../../api/axios';
 import { formatDateTime } from '../../utils/dateUtils';
-import { useDialog } from '../ui/DialogProvider';
 import showToast from '../../utils/toastUtils';
 import IdBadge from '../ui/IdBadge';
-import useScrollLock from '../../hooks/useScrollLock';
+import AppDialog from '../ui/AppDialog';
 
 const UserDetailsModal = ({ isOpen, onClose, user }) => {
-  const { prompt } = useDialog();
   const [activeTab, setActiveTab] = useState('profile'); // 'profile' | 'history' | 'appeals' | 'usernames'
   const [banHistory, setBanHistory] = useState([]);
   const [usernameHistory, setUsernameHistory] = useState({
@@ -34,6 +32,9 @@ const UserDetailsModal = ({ isOpen, onClose, user }) => {
   });
   const [appeals, setAppeals] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [appealPrompt, setAppealPrompt] = useState(null);
+  const [appealResponseText, setAppealResponseText] = useState('');
+  const [submittingAppeal, setSubmittingAppeal] = useState(false);
 
   // Function to refresh data
   const refreshData = async () => {
@@ -55,30 +56,33 @@ const UserDetailsModal = ({ isOpen, onClose, user }) => {
     }
   };
 
-  const handleRespondToAppeal = async (appealId, status, unbanUser = false) => {
-    const response = await prompt({
-      title: status === 'approved' ? 'Approve Appeal' : 'Reject Appeal',
-      message:
-        status === 'approved'
-          ? 'Enter a response message for the user (optional):'
-          : 'Please provide a reason for rejecting this appeal:',
-      placeholder:
-        status === 'approved'
-          ? 'Your account has been reinstated...'
-          : 'Your appeal was rejected because...',
-      variant: status === 'approved' ? 'success' : 'error',
-      confirmText: status === 'approved' ? 'Approve' : 'Reject',
-      required: status === 'rejected',
-      multiline: true,
-    });
+  const handleRespondToAppeal = (appealId, status, unbanUser = false) => {
+    setAppealResponseText('');
+    setAppealPrompt({ appealId, status, unbanUser });
+  };
 
-    // User cancelled the dialog
-    if (response === null) return;
+  const handleCloseAppealPrompt = () => {
+    if (!submittingAppeal) {
+      setAppealPrompt(null);
+      setAppealResponseText('');
+    }
+  };
 
+  const handleSubmitAppealResponse = async (e) => {
+    e.preventDefault();
+    if (!appealPrompt) return;
+
+    const { appealId, status, unbanUser } = appealPrompt;
+    const trimmedResponse = appealResponseText.trim();
+    if (status === 'rejected' && !trimmedResponse) {
+      return;
+    }
+
+    setSubmittingAppeal(true);
     try {
       await api.patch(`/admin/appeals/${appealId}`, {
         status,
-        adminResponse: response || undefined,
+        adminResponse: trimmedResponse || undefined,
         unbanUser: status === 'approved' ? unbanUser : false,
       });
 
@@ -86,10 +90,14 @@ const UserDetailsModal = ({ isOpen, onClose, user }) => {
         `Appeal ${status}${status === 'approved' && unbanUser ? ' and user unbanned' : ''}`
       );
 
+      setAppealPrompt(null);
+      setAppealResponseText('');
       refreshData();
     } catch (error) {
       console.error('Failed to respond to appeal:', error);
       showToast.error(error.response?.data?.message || 'Failed to update appeal');
+    } finally {
+      setSubmittingAppeal(false);
     }
   };
 
@@ -114,39 +122,27 @@ const UserDetailsModal = ({ isOpen, onClose, user }) => {
         }
       };
       fetchData();
+    } else {
+      setAppealPrompt(null);
+      setAppealResponseText('');
     }
   }, [isOpen, user]);
 
-  // Escape key to close modal
-  useEffect(() => {
-    const handleEsc = (e) => {
-      if (e.key === 'Escape' && isOpen) {
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', handleEsc);
-    return () => window.removeEventListener('keydown', handleEsc);
-  }, [isOpen, onClose]);
+  const isUserBanned = Boolean(user && (user.banned || user.isActive === false));
 
-  // Lock background scroll
-  useScrollLock(isOpen);
-
-  if (!isOpen || !user) return null;
-
-  const isUserBanned = Boolean(user.banned || user.isActive === false);
-
-  return createPortal(
-    <div
-      data-modal-content
-      className="fixed inset-0 z-[100] flex items-center justify-center p-4"
-      onTouchStart={(e) => e.stopPropagation()}
-      onTouchMove={(e) => e.stopPropagation()}
-    >
-      <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={onClose} />
-      <div
-        data-modal-content
-        className="relative w-full max-w-2xl bg-gray-900 border border-white/10 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[90dvh] overscroll-contain animate-scale-in"
+  return (
+    <>
+      <AppDialog
+        isOpen={Boolean(isOpen && user)}
+        onClose={onClose}
+        titleId="user-details-modal-title"
+        maxWidthClass="max-w-2xl"
       >
+        {user && (
+          <div
+            data-modal-content
+            className="relative w-full bg-gray-900 border border-white/10 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[90dvh] overscroll-contain"
+          >
         {/* Header */}
         <div className="flex items-center justify-between p-6 border-b border-white/5 bg-white/5">
           <div className="flex items-center gap-4">
@@ -154,7 +150,7 @@ const UserDetailsModal = ({ isOpen, onClose, user }) => {
               {user?.firstName?.[0] ? user.firstName[0].toUpperCase() : (user?.email?.[0] ? user.email[0].toUpperCase() : 'U')}
             </div>
             <div>
-              <h2 className="text-xl font-bold text-white flex items-center gap-2">
+              <h2 id="user-details-modal-title" className="text-xl font-bold text-white flex items-center gap-2">
                 {user.username ? (
                   <>
                     @{user.username}
@@ -192,6 +188,7 @@ const UserDetailsModal = ({ isOpen, onClose, user }) => {
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
             aria-label="Close modal"
             className="p-2 hover:bg-white/10 rounded-lg transition-colors text-gray-400 hover:text-white"
@@ -503,9 +500,121 @@ const UserDetailsModal = ({ isOpen, onClose, user }) => {
             </>
           )}
         </div>
-      </div>
-    </div>,
-    document.body
+          </div>
+        )}
+      </AppDialog>
+
+      {/* Top-layer nested prompt dialog for responding to appeals */}
+      <AppDialog
+        isOpen={Boolean(appealPrompt)}
+        onClose={handleCloseAppealPrompt}
+        titleId="appeal-response-dialog-title"
+        maxWidthClass="max-w-md"
+        closeOnBackdrop={!submittingAppeal}
+      >
+        {appealPrompt && (
+          <div
+            data-modal-content
+            className={`relative w-full bg-gray-900/95 border border-gray-700/50 rounded-2xl shadow-2xl ${
+              appealPrompt.status === 'approved' ? 'shadow-green-500/20' : 'shadow-red-500/20'
+            } overflow-hidden flex flex-col max-h-[90dvh] overscroll-contain`}
+          >
+            <div
+              className={`absolute top-0 left-0 right-0 h-1 bg-gradient-to-r ${
+                appealPrompt.status === 'approved'
+                  ? 'from-green-500 to-emerald-500'
+                  : 'from-red-500 to-rose-500'
+              }`}
+            />
+
+            <button
+              type="button"
+              onClick={handleCloseAppealPrompt}
+              disabled={submittingAppeal}
+              aria-label="Close dialog"
+              className="absolute top-4 right-4 p-1.5 hover:bg-gray-700/50 rounded-lg text-gray-400 hover:text-white transition-colors disabled:opacity-50"
+            >
+              <X className="w-5 h-5" aria-hidden="true" />
+            </button>
+
+            <form onSubmit={handleSubmitAppealResponse} className="p-6 pt-8 overflow-y-auto custom-scrollbar">
+              <div className="flex justify-center mb-5">
+                <div
+                  className={`p-4 rounded-2xl ring-4 ring-gray-800 ${
+                    appealPrompt.status === 'approved' ? 'bg-green-500/20' : 'bg-red-500/20'
+                  }`}
+                >
+                  {appealPrompt.status === 'approved' ? (
+                    <CheckCircle className="w-8 h-8 text-green-400" />
+                  ) : (
+                    <XCircle className="w-8 h-8 text-red-400" />
+                  )}
+                </div>
+              </div>
+
+              <h3
+                id="appeal-response-dialog-title"
+                className="text-xl font-bold text-white text-center mb-2"
+              >
+                {appealPrompt.status === 'approved' ? 'Approve Appeal' : 'Reject Appeal'}
+              </h3>
+
+              <p className="text-gray-400 text-center text-sm leading-relaxed mb-4">
+                {appealPrompt.status === 'approved'
+                  ? 'Enter a response message for the user (optional):'
+                  : 'Please provide a reason for rejecting this appeal:'}
+              </p>
+
+              <div className="mb-6">
+                <textarea
+                  value={appealResponseText}
+                  onChange={(e) => setAppealResponseText(e.target.value)}
+                  placeholder={
+                    appealPrompt.status === 'approved'
+                      ? 'Your account has been reinstated...'
+                      : 'Your appeal was rejected because...'
+                  }
+                  className={`w-full px-4 py-3 bg-gray-800/50 border border-gray-700 rounded-xl text-white placeholder-gray-500 focus:outline-none focus:ring-2 transition-all resize-none ${
+                    appealPrompt.status === 'approved'
+                      ? 'focus:border-green-500 focus:ring-green-500/30'
+                      : 'focus:border-red-500 focus:ring-red-500/30'
+                  }`}
+                  rows={4}
+                  required={appealPrompt.status === 'rejected'}
+                  autoFocus
+                />
+              </div>
+
+              <div className="flex gap-3">
+                <button
+                  type="button"
+                  onClick={handleCloseAppealPrompt}
+                  disabled={submittingAppeal}
+                  className="flex-1 px-4 py-3 bg-gray-800 hover:bg-gray-700 text-gray-300 hover:text-white font-medium rounded-xl transition-all duration-200 border border-gray-700 disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={submittingAppeal}
+                  className={`flex-1 px-4 py-3 bg-gradient-to-r text-white font-medium rounded-xl transition-all duration-200 shadow-lg hover:shadow-xl disabled:opacity-50 ${
+                    appealPrompt.status === 'approved'
+                      ? 'from-green-500 to-emerald-500 hover:from-green-600 hover:to-emerald-600'
+                      : 'from-red-500 to-rose-500 hover:from-red-600 hover:to-rose-600'
+                  }`}
+                >
+                  {submittingAppeal
+                    ? 'Saving...'
+                    : appealPrompt.status === 'approved'
+                      ? 'Approve'
+                      : 'Reject'}
+                </button>
+              </div>
+            </form>
+          </div>
+        )}
+      </AppDialog>
+    </>
   );
 };
 

@@ -12,6 +12,12 @@ import { ipWhitelist } from '../middleware/ipWhitelist.js';
 import { validateUrlSecurity } from '../utils/urlSecurity.js';
 import { hashOtp } from '../controllers/authController.js';
 import { createInterstitialConfirmToken, verifyInterstitialConfirmToken } from '../controllers/redirectController.js';
+import { extractReferrerHost } from '../services/analyticsService.js';
+import { safeCsvCell, parseAnalyticsDateRange } from '../controllers/analyticsController.js';
+import { resolveLemonSqueezyVariant } from '../controllers/webhookProcessor.js';
+import { verifyTurnstileToken } from '../utils/turnstile.js';
+import Url from '../models/Url.js';
+import Settings from '../models/Settings.js';
 
 describe('cryptoUtils.safeCompare', () => {
   it('returns true for identical non-empty strings', () => {
@@ -300,5 +306,167 @@ describe('hashOtp, urlSecurity & interstitial confirmation tokens', () => {
     assert.equal(query.error(), undefined);
     assert.deepEqual(query.getFilter().dbscEnforced, { $ne: true });
     assert.deepEqual(query.getFilter().$or[1], { dbscPublicKeyJwk: { $exists: false } });
+  });
+});
+
+describe('Track 3 analytics, CSV, variant mapping & date-range guards', () => {
+  it('sanitizes referrer URLs to hostname-only and strips query tokens / non-http protocols', () => {
+    assert.equal(extractReferrerHost('https://www.Example.COM/path/secret?token=abc123#frag'), 'example.com');
+    assert.equal(extractReferrerHost('http://sub.reddit.com/r/node?utm_source=x'), 'sub.reddit.com');
+    assert.equal(extractReferrerHost('javascript:alert(1)'), 'direct');
+    assert.equal(extractReferrerHost('not-a-valid-url'), 'direct');
+    assert.equal(extractReferrerHost(''), 'direct');
+    assert.equal(extractReferrerHost(null), 'direct');
+    const longHost = `https://${'a'.repeat(150)}.example.com/path`;
+    assert.ok(extractReferrerHost(longHost).length <= 120);
+  });
+
+  it('neutralizes CWE-1236 CSV formula prefixes and quotes embedded commas/quotes', () => {
+    assert.equal(safeCsvCell('=CMD|"/C calc"!A0'), `"'=CMD|""/C calc""!A0"`);
+    assert.equal(safeCsvCell('+1+1'), `"'${'+1+1'}"`);
+    assert.equal(safeCsvCell('-1+2'), `"'${'-1+2'}"`);
+    assert.equal(safeCsvCell('@SUM(A1:A5)'), `"'@SUM(A1:A5)"`);
+    assert.equal(safeCsvCell('\tpayload'), `"'\tpayload"`);
+    assert.equal(safeCsvCell('\rpayload'), `"'\rpayload"`);
+    assert.equal(safeCsvCell('hello, "world"'), '"hello, ""world"""');
+    assert.equal(safeCsvCell(null), '""');
+  });
+
+  it('maps Business & Pro LemonSqueezy variants and never falsely matches undefined env vars', () => {
+    const emptyEnv = {};
+    assert.deepEqual(resolveLemonSqueezyVariant(undefined, emptyEnv), { tier: 'free', cycle: 'monthly' });
+    assert.deepEqual(resolveLemonSqueezyVariant(null, emptyEnv), { tier: 'free', cycle: 'monthly' });
+    assert.deepEqual(resolveLemonSqueezyVariant('', emptyEnv), { tier: 'free', cycle: 'monthly' });
+    assert.deepEqual(resolveLemonSqueezyVariant('undefined', emptyEnv), { tier: 'free', cycle: 'monthly' });
+
+    const env = {
+      LEMONSQUEEZY_PRO_MONTHLY_VARIANT_ID: '101',
+      LEMONSQUEEZY_PRO_YEARLY_VARIANT_ID: '102',
+      LEMONSQUEEZY_PRO_ONETIME_VARIANT_ID: '103',
+      LEMONSQUEEZY_BUSINESS_MONTHLY_VARIANT_ID: '201',
+      LEMONSQUEEZY_BUSINESS_YEARLY_VARIANT_ID: '202',
+      LEMONSQUEEZY_BUSINESS_ONETIME_VARIANT_ID: '203',
+    };
+    assert.deepEqual(resolveLemonSqueezyVariant('101', env), { tier: 'pro', cycle: 'monthly' });
+    assert.deepEqual(resolveLemonSqueezyVariant('201', env), { tier: 'business', cycle: 'monthly' });
+    assert.deepEqual(resolveLemonSqueezyVariant('202', env), { tier: 'business', cycle: 'yearly' });
+    assert.deepEqual(resolveLemonSqueezyVariant('203', env), { tier: 'business', cycle: 'one_time' });
+    assert.deepEqual(resolveLemonSqueezyVariant('999', env), { tier: 'free', cycle: 'monthly' });
+  });
+
+  it('bounds analytics date ranges strictly within tier retention and ignores invalid dates', () => {
+    const now = new Date('2026-12-26T12:00:00.000Z');
+    const retention7d = new Date('2026-12-19T12:00:00.000Z');
+
+    // Requesting 90d cannot escape 7d retention clamp
+    const clamped = parseAnalyticsDateRange({ range: '90d', retentionDate: retention7d, now });
+    assert.equal(clamped.normalizedRange, '90d');
+    assert.equal(clamped.startDate.toISOString(), retention7d.toISOString());
+
+    // Requesting 24h narrows inside 7d retention
+    const dayRange = parseAnalyticsDateRange({ range: '24h', retentionDate: retention7d, now });
+    assert.equal(dayRange.startDate.toISOString(), '2026-12-25T12:00:00.000Z');
+
+    // Valid custom from/to within retention
+    const custom = parseAnalyticsDateRange({
+      range: 'all',
+      from: '2026-12-21T00:00:00.000Z',
+      to: '2026-12-25T00:00:00.000Z',
+      retentionDate: retention7d,
+      now,
+    });
+    assert.equal(custom.startDate.toISOString(), '2026-12-21T00:00:00.000Z');
+    assert.equal(custom.endDate.toISOString(), '2026-12-25T00:00:00.000Z');
+
+    // Invalid range & invalid dates fall back safely; inverted to < from is dropped
+    const malformed = parseAnalyticsDateRange({
+      range: '999y',
+      from: 'not-a-date',
+      to: '2026-12-01T00:00:00.000Z',
+      retentionDate: retention7d,
+      now,
+    });
+    assert.equal(malformed.normalizedRange, 'all');
+    assert.equal(malformed.startDate.toISOString(), retention7d.toISOString());
+    assert.equal(malformed.endDate, null);
+  });
+});
+
+describe('Phase 3 Cloudflare Turnstile verification & Url.qrCode cleanup', () => {
+  const prevSecret = process.env.TURNSTILE_SECRET_KEY;
+
+  beforeEach(() => {
+    process.env.TURNSTILE_SECRET_KEY = 'test-turnstile-secret';
+  });
+
+  afterEach(() => {
+    if (prevSecret === undefined) delete process.env.TURNSTILE_SECRET_KEY;
+    else process.env.TURNSTILE_SECRET_KEY = prevSecret;
+  });
+
+  it('verifies a valid Turnstile token via form-urlencoded siteverify POST', async () => {
+    let capturedUrl = null;
+    let capturedInit = null;
+    const mockFetch = async (url, init) => {
+      capturedUrl = url;
+      capturedInit = init;
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ success: true }),
+      };
+    };
+
+    const result = await verifyTurnstileToken('valid-token-xyz', '203.0.113.10', mockFetch);
+    assert.equal(result.success, true);
+    assert.deepEqual(result.errorCodes, []);
+    assert.equal(capturedUrl, 'https://challenges.cloudflare.com/turnstile/v0/siteverify');
+    assert.equal(capturedInit.method, 'POST');
+    assert.equal(capturedInit.headers['Content-Type'], 'application/x-www-form-urlencoded');
+    const bodyParams = new URLSearchParams(capturedInit.body);
+    assert.equal(bodyParams.get('secret'), 'test-turnstile-secret');
+    assert.equal(bodyParams.get('response'), 'valid-token-xyz');
+    assert.equal(bodyParams.get('remoteip'), '203.0.113.10');
+  });
+
+  it('rejects failed Turnstile verification and returns Cloudflare error codes', async () => {
+    const mockFetch = async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ success: false, 'error-codes': ['invalid-input-response'] }),
+    });
+
+    const result = await verifyTurnstileToken('bad-token', null, mockFetch);
+    assert.equal(result.success, false);
+    assert.deepEqual(result.errorCodes, ['invalid-input-response']);
+  });
+
+  it('rejects missing or non-string token without making a network request', async () => {
+    let called = false;
+    const mockFetch = async () => { called = true; return { ok: true, json: async () => ({ success: true }) }; };
+
+    assert.equal((await verifyTurnstileToken('', null, mockFetch)).success, false);
+    assert.equal((await verifyTurnstileToken(null, null, mockFetch)).success, false);
+    assert.equal((await verifyTurnstileToken(12345, null, mockFetch)).success, false);
+    assert.equal(called, false);
+  });
+
+  it('fails closed cleanly on network errors, non-2xx responses, or timeouts', async () => {
+    const httpErrFetch = async () => ({ ok: false, status: 502, json: async () => ({}) });
+    assert.equal((await verifyTurnstileToken('tok', null, httpErrFetch)).success, false);
+
+    const timeoutFetch = async () => {
+      const err = new Error('The operation was aborted due to timeout');
+      err.name = 'TimeoutError';
+      throw err;
+    };
+    const timeoutResult = await verifyTurnstileToken('tok', null, timeoutFetch);
+    assert.equal(timeoutResult.success, false);
+    assert.deepEqual(timeoutResult.errorCodes, ['timeout']);
+  });
+
+  it('removes dead Url.qrCode field and defaults Settings.turnstileAnonEnabled to false', () => {
+    assert.equal(Url.schema.path('qrCode'), undefined);
+    assert.equal(Settings.schema.path('turnstileAnonEnabled')?.options?.default, false);
   });
 });

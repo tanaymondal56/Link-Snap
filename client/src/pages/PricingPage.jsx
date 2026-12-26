@@ -6,6 +6,7 @@ import api from '../api/axios';
 import { useNavigate, Link } from 'react-router';
 import showToast from '../utils/toastUtils';
 import { useRazorpay } from '../hooks/useRazorpay';
+import { PricingSkeleton } from '../components/ui/Skeletons';
 
 const PricingPage = () => {
   const { user, refreshUser } = useAuth();
@@ -18,17 +19,26 @@ const PricingPage = () => {
   const { initiatePayment, processing: rzpProcessing } = useRazorpay();
 
   useEffect(() => {
+    const controller = new AbortController();
     const fetchPricing = async () => {
       try {
-        const { data } = await api.get('/subscription/pricing');
+        const { data } = await api.get('/subscription/pricing', {
+          signal: controller.signal,
+        });
         setPricing(data);
       } catch (err) {
+        if (err.name === 'CanceledError' || err.code === 'ERR_CANCELED' || controller.signal.aborted) {
+          return;
+        }
         console.error('Failed to load pricing', err);
       } finally {
-        setLoading(false);
+        if (!controller.signal.aborted) {
+          setLoading(false);
+        }
       }
     };
     fetchPricing();
+    return () => controller.abort();
   }, []);
 
   const handleCheckout = async (tier, interval) => {
@@ -78,7 +88,7 @@ const PricingPage = () => {
   };
 
   if (loading) {
-      return <div className="min-h-screen flex items-center justify-center bg-[#0f172a] text-white">Loading...</div>;
+      return <PricingSkeleton />;
   }
 
   const proPrice = billingInterval === 'yearly' 
@@ -86,7 +96,7 @@ const PricingPage = () => {
       : pricing?.tiers?.pro?.monthly; // both one_time and monthly share the same base price
 
   return (
-    <div className="min-h-screen bg-[#0f172a] text-white py-20 px-4 sm:px-6 lg:px-8">
+    <div className="min-h-screen bg-gray-950 text-white py-20 px-4 sm:px-6 lg:px-8 relative overflow-hidden">
       {/* SEO Meta Tags */}
       <Helmet>
         <title>Pricing | Link Snap - Free & Pro Plans</title>

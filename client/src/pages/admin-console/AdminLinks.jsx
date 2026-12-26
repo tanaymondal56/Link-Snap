@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   Search,
   ExternalLink,
@@ -39,6 +39,7 @@ import { Loader2 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useExternalLink } from '../../hooks/useExternalLink';
 import { sanitizeHref } from '../../utils/urlHelper';
+import { AdminTableSkeleton } from '../../components/ui/Skeletons';
 
 const AdminLinks = () => {
   const { isAuthChecking } = useAuth();
@@ -59,9 +60,13 @@ const AdminLinks = () => {
   const [totalLinks, setTotalLinks] = useState(0);
 
   const [openActionId, setOpenActionId] = useState(null);
+  const fetchAbortRef = useRef(null);
 
   // Pull to refresh
   const fetchLinks = useCallback(async () => {
+    fetchAbortRef.current?.abort();
+    const controller = new AbortController();
+    fetchAbortRef.current = controller;
     setLoading(true);
     try {
       const { data } = await api.get('/admin/links', {
@@ -72,15 +77,21 @@ const AdminLinks = () => {
           status: statusFilter,
           safety: safetyFilter,
         },
+        signal: controller.signal,
       });
       setLinks(data.urls);
       setTotalPages(data.pages);
       setTotalLinks(data.total);
     } catch (error) {
+      if (error.name === 'CanceledError' || error.code === 'ERR_CANCELED' || controller.signal.aborted) {
+        return;
+      }
       console.error(error);
       showToast.error('Failed to load links');
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) {
+        setLoading(false);
+      }
     }
   }, [debouncedSearch, page, statusFilter, safetyFilter]);
 
@@ -119,6 +130,9 @@ const AdminLinks = () => {
     if (!isAuthChecking) {
       fetchLinks();
     }
+    return () => {
+      fetchAbortRef.current?.abort();
+    };
   }, [fetchLinks, isAuthChecking]);
 
   const handleToggleStatus = async (link) => {
@@ -336,7 +350,7 @@ const AdminLinks = () => {
       {/* Mobile Card View */}
       <div className="md:hidden space-y-4">
         {loading ? (
-          <div className="text-center py-8 text-gray-500">Loading links...</div>
+          <AdminTableSkeleton variant="cards" rows={4} />
         ) : links.length === 0 ? (
           <div className="text-center py-8 text-gray-500">No links found</div>
         ) : (
@@ -668,11 +682,7 @@ const AdminLinks = () => {
           ]}
         >
           {loading ? (
-            <tr>
-              <td colSpan="8" className="p-8 text-center text-gray-500">
-                Loading links...
-              </td>
-            </tr>
+            <AdminTableSkeleton variant="rows" rows={6} columns={8} />
           ) : links.length === 0 ? (
             <tr>
               <td colSpan="8" className="p-8 text-center text-gray-500">

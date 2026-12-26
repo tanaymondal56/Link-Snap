@@ -1,5 +1,5 @@
 import { Suspense, lazy, useEffect } from 'react';
-import { Routes, Route, useNavigate, Navigate } from 'react-router';
+import { Routes, Route, useNavigate, useLocation, Navigate } from 'react-router';
 import { HelmetProvider } from 'react-helmet-async';
 import { ToastProvider, useToast } from './components/ui/Toast';
 import { registerToastHandler } from './utils/toastUtils';
@@ -23,6 +23,7 @@ const lazyRetry = (fn) => lazy(() => lazyWithRetry(fn));
 const AuthModal = lazyRetry(() => import('./components/AuthModal'));
 const DevCommandCenter = lazyRetry(() => import('./components/DevCommandCenter'));
 const EasterEggs = lazyRetry(() => import('./components/EasterEggs'));
+const CommandPalette = lazyRetry(() => import('./components/CommandPalette'));
 const PWAUpdatePrompt = lazyRetry(() => import('./components/PWAUpdatePrompt'));
 const PostUpdateChoiceModal = lazyRetry(() => import('./components/PostUpdateChoiceModal'));
 // Lazy load AdminLayout
@@ -72,7 +73,6 @@ const UserDashboard = lazyRetry(() => import('./pages/UserDashboard'));
 const AnalyticsPage = lazyRetry(() => import('./pages/AnalyticsPage'));
 const SettingsPage = lazyRetry(() => import('./pages/SettingsPage'));
 const BioSettings = lazyRetry(() => import('./pages/dashboard/BioSettings'));
-const AdminDashboard = lazyRetry(() => import('./pages/AdminDashboard'));
 
 // New Admin Console Pages
 const AdminConsoleLayout = lazyRetry(() => import('./layouts/AdminConsoleLayout'));
@@ -167,11 +167,29 @@ const ToastRegistrar = () => {
   return null;
 };
 
+// Scroll to top on route pathname changes (BrowserRouter-compatible)
+const ScrollToTop = () => {
+  const { pathname } = useLocation();
+
+  useEffect(() => {
+    window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
+  }, [pathname]);
+
+  return null;
+};
+
 function AppContent() {
   return (
     <>
+      <ScrollToTop />
+
       {/* Register global toast handlers */}
       <ToastRegistrar />
+
+      {/* Global Ctrl+K / Cmd+K Command Palette (authenticated users) */}
+      <Suspense fallback={null}>
+        <CommandPalette />
+      </Suspense>
 
       {/* Dev Command Center - only in development */}
       {import.meta.env.DEV && (
@@ -244,15 +262,8 @@ function AppContent() {
             <Route path="/dashboard/settings" element={<SettingsPage />} />
           </Route>
 
-          {/* Legacy Admin Route (Protected inside component) */}
-          <Route
-            path="/admin/*"
-            element={
-              <LazyAdminLayout>
-                <AdminDashboard />
-              </LazyAdminLayout>
-            }
-          />
+          {/* Admin Auth / Biometric Entry Gateway (redirects authenticated admins to /admin-console/overview) */}
+          <Route path="/admin/*" element={<LazyAdminLayout />} />
 
           {/* New Admin Console Routes (Protected by Layout) */}
           <Route path="/admin-console" element={<AdminConsoleLayout />}>
@@ -321,6 +332,19 @@ function AppContent() {
 }
 
 function App() {
+  // Pause CSS animations when tab is hidden to save CPU/battery
+  useEffect(() => {
+    const syncVisibility = () => {
+      document.body.classList.toggle('page-idle', document.hidden);
+    };
+    syncVisibility();
+    document.addEventListener('visibilitychange', syncVisibility);
+    return () => {
+      document.removeEventListener('visibilitychange', syncVisibility);
+      document.body.classList.remove('page-idle');
+    };
+  }, []);
+
   const hostname = typeof window !== 'undefined' ? window.location.hostname.toLowerCase() : '';
   const enablePwaFeatures =
     import.meta.env.DEV ||

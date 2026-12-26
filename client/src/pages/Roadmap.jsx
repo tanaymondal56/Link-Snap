@@ -1,4 +1,4 @@
-import { useState, useEffect, lazy, Suspense } from 'react';
+import { useState, useEffect, useRef, useCallback, lazy, Suspense } from 'react';
 import { flushSync } from 'react-dom';
 import { Link } from 'react-router';
 import {
@@ -35,11 +35,15 @@ import api from '../api/axios';
 import { formatDate } from '../utils/dateUtils';
 import showToast from '../utils/toastUtils';
 import { useAuth } from '../context/AuthContext';
+import { RoadmapSkeleton } from '../components/ui/Skeletons';
 
 // Map icon names to actual Lucide components
 const iconMap = {
   Sparkles, Rocket, Shield, Zap, BarChart3, LinkIcon, Bell, Bug, Star, Gift, Flame, Heart,
 };
+
+// Synchronous per-item vote lock (prevents rapid double-clicks before React commits state)
+const inFlightVoteKeys = new Set();
 
 // Status configuration
 const statusConfig = {
@@ -108,14 +112,21 @@ const Roadmap = () => {
   const [selectedStatus, setSelectedStatus] = useState('all');
   const [showFeedbackModal, setShowFeedbackModal] = useState(false);
   const [selectedItem, setSelectedItem] = useState(null);
-  const [votingId, setVotingId] = useState(null);
+  const [pendingVoteIds, setPendingVoteIds] = useState(() => new Set());
+  const roadmapAbortRef = useRef(null);
+  const ideasAbortRef = useRef(null);
 
-  const fetchRoadmap = async (page = 1) => {
+  const fetchRoadmap = useCallback(async (page = 1) => {
+    roadmapAbortRef.current?.abort();
+    const controller = new AbortController();
+    roadmapAbortRef.current = controller;
     try {
       if (page === 1) setLoading(true);
       else setLoadingMore(true);
 
-      const { data } = await api.get(`/changelog/roadmap?page=${page}&limit=20`);
+      const { data } = await api.get(`/changelog/roadmap?page=${page}&limit=20`, {
+        signal: controller.signal,
+      });
 
       setRoadmapData((prev) => {
         if (page === 1) return data;
@@ -128,20 +139,30 @@ const Roadmap = () => {
       });
       setError(null);
     } catch (err) {
+      if (err.name === 'CanceledError' || err.code === 'ERR_CANCELED' || controller.signal.aborted) {
+        return;
+      }
       console.error('Failed to fetch roadmap:', err);
       setError('Failed to load roadmap');
     } finally {
-      setLoading(false);
-      setLoadingMore(false);
+      if (!controller.signal.aborted) {
+        setLoading(false);
+        setLoadingMore(false);
+      }
     }
-  };
+  }, []);
 
-  const fetchIdeas = async (page = 1) => {
+  const fetchIdeas = useCallback(async (page = 1) => {
+    ideasAbortRef.current?.abort();
+    const controller = new AbortController();
+    ideasAbortRef.current = controller;
     try {
       if (page === 1) setIdeasLoading(true);
       else setIdeasLoadingMore(true);
       
-      const { data } = await api.get(`/feedback/public?page=${page}&limit=20&sort=newest`);
+      const { data } = await api.get(`/feedback/public?page=${page}&limit=20&sort=newest`, {
+        signal: controller.signal,
+      });
       
       setIdeasData((prev) => {
         if (page === 1) return data;
@@ -153,18 +174,27 @@ const Roadmap = () => {
       });
       setIdeasError(null);
     } catch (err) {
+      if (err.name === 'CanceledError' || err.code === 'ERR_CANCELED' || controller.signal.aborted) {
+        return;
+      }
       console.error('Failed to fetch ideas:', err);
       setIdeasError('Failed to load community ideas');
     } finally {
-      setIdeasLoading(false);
-      setIdeasLoadingMore(false);
+      if (!controller.signal.aborted) {
+        setIdeasLoading(false);
+        setIdeasLoadingMore(false);
+      }
     }
-  };
+  }, []);
 
   useEffect(() => {
     fetchRoadmap(1);
     fetchIdeas(1);
-  }, []);
+    return () => {
+      roadmapAbortRef.current?.abort();
+      ideasAbortRef.current?.abort();
+    };
+  }, [fetchRoadmap, fetchIdeas]);
 
   const handleLoadMore = () => {
     if (activeTab === 'ideas' && ideasData?.pagination?.hasMore) {
@@ -181,70 +211,116 @@ const Roadmap = () => {
 
   const handleUpvoteRoadmap = async (id, currentVoted) => {
     if (!user) {
-        return showToast.error("Please log in to upvote features");
+      return showToast.error('Please log in to upvote features');
     }
-    if (votingId) return;
+    const lockKey = `roadmap:${id}`;
+    // Synchronous per-item lock prevents double-clicks before state updates
+    if (inFlightVoteKeys.has(lockKey)) return;
+    inFlightVoteKeys.add(lockKey);
+    setPendingVoteIds((prev) => {
+      const next = new Set(prev);
+      next.add(id);
+      return next;
+    });
+
+    const prevItem = roadmapData?.items?.find((item) => item._id === id);
+    const prevVoteCount = prevItem?.voteCount ?? 0;
+    const prevHasVoted = prevItem?.hasVoted ?? Boolean(currentVoted);
+    const optimisticHasVoted = !prevHasVoted;
+    const optimisticVoteCount = Math.max(0, prevVoteCount + (optimisticHasVoted ? 1 : -1));
+
+    const applyVoteState = (voteCount, hasVoted) => {
+      setRoadmapData((prev) =>
+        prev
+          ? {
+              ...prev,
+              items: prev.items.map((item) =>
+                item._id === id ? { ...item, voteCount, hasVoted } : item
+              ),
+            }
+          : prev
+      );
+      setSelectedItem((prev) =>
+        prev && prev._id === id ? { ...prev, voteCount, hasVoted } : prev
+      );
+    };
+
+    // Optimistic update
+    applyVoteState(optimisticVoteCount, optimisticHasVoted);
+
     try {
-      setVotingId(id);
-      const method = currentVoted ? 'delete' : 'post';
+      const method = prevHasVoted ? 'delete' : 'post';
       const { data } = await api[method](`/changelog/roadmap/${id}/vote`);
-      
-      // Update local state for roadmap list
-      setRoadmapData(prev => ({
-        ...prev,
-        items: prev.items.map(item => 
-          item._id === id 
-            ? { ...item, voteCount: data.voteCount, hasVoted: data.hasVoted }
-            : item
-        )
-      }));
-      
-      // Update modal state if open
-      if (selectedItem && selectedItem._id === id) {
-        setSelectedItem(prev => ({
-          ...prev, voteCount: data.voteCount, hasVoted: data.hasVoted
-        }));
-      }
-      
+      applyVoteState(data.voteCount, data.hasVoted);
       showToast.success(data.message);
     } catch (err) {
+      // Roll back optimistic state on failure
+      applyVoteState(prevVoteCount, prevHasVoted);
       const msg = err.response?.data?.message || 'Failed to update vote';
       showToast.error(msg);
-      // Ensure user is logged in check
-      if (err.response?.status === 401) {
-          // handled by axios interceptor usually, but good to have
-      }
     } finally {
-      setVotingId(null);
+      inFlightVoteKeys.delete(lockKey);
+      setPendingVoteIds((prev) => {
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
     }
   };
   
   const handleUpvoteIdea = async (id, currentVoted) => {
     if (!user) {
-        return showToast.error("Please log in to upvote ideas");
+      return showToast.error('Please log in to upvote ideas');
     }
-    if (votingId) return;
+    const lockKey = `idea:${id}`;
+    // Synchronous per-item lock prevents double-clicks before state updates
+    if (inFlightVoteKeys.has(lockKey)) return;
+    inFlightVoteKeys.add(lockKey);
+    setPendingVoteIds((prev) => {
+      const next = new Set(prev);
+      next.add(id);
+      return next;
+    });
+
+    const prevIdea = ideasData?.items?.find((item) => item._id === id);
+    const prevVoteCount = prevIdea?.voteCount ?? 0;
+    const prevHasVoted = prevIdea?.hasVoted ?? Boolean(currentVoted);
+    const optimisticHasVoted = !prevHasVoted;
+    const optimisticVoteCount = Math.max(0, prevVoteCount + (optimisticHasVoted ? 1 : -1));
+
+    const applyIdeaVoteState = (voteCount, hasVoted) => {
+      setIdeasData((prev) =>
+        prev
+          ? {
+              ...prev,
+              items: prev.items.map((item) =>
+                item._id === id ? { ...item, voteCount, hasVoted } : item
+              ),
+            }
+          : prev
+      );
+    };
+
+    // Optimistic update
+    applyIdeaVoteState(optimisticVoteCount, optimisticHasVoted);
+
     try {
-      setVotingId(id);
-      const method = currentVoted ? 'delete' : 'post';
+      const method = prevHasVoted ? 'delete' : 'post';
       const { data } = await api[method](`/feedback/${id}/vote`);
-      
-      // Update local state for ideas list
-      setIdeasData(prev => ({
-        ...prev,
-        items: prev.items.map(item => 
-          item._id === id 
-            ? { ...item, voteCount: data.voteCount, hasVoted: data.hasVoted }
-            : item
-        )
-      }));
-      
+      applyIdeaVoteState(data.voteCount, data.hasVoted);
       showToast.success(data.message);
     } catch (err) {
+      // Roll back optimistic state on failure
+      applyIdeaVoteState(prevVoteCount, prevHasVoted);
       const msg = err.response?.data?.message || 'Failed to update vote';
       showToast.error(msg);
     } finally {
-      setVotingId(null);
+      inFlightVoteKeys.delete(lockKey);
+      setPendingVoteIds((prev) => {
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
     }
   };
 
@@ -358,7 +434,7 @@ const Roadmap = () => {
                                           e.stopPropagation();
                                           handleUpvoteRoadmap(item._id, item.hasVoted);
                                       }}
-                                      disabled={votingId === item._id}
+                                      disabled={pendingVoteIds.has(item._id)}
                                       className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold transition-all ${
                                           item.hasVoted 
                                           ? 'bg-orange-500/20 text-orange-400 border border-orange-500/30' 
@@ -426,7 +502,7 @@ const Roadmap = () => {
                                     e.stopPropagation();
                                     handleUpvoteRoadmap(item._id, item.hasVoted);
                                 }}
-                                disabled={votingId === item._id}
+                                disabled={pendingVoteIds.has(item._id)}
                                 className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-sm font-semibold transition-all ${
                                     item.hasVoted 
                                     ? 'bg-orange-500/20 text-orange-400 border border-orange-500/30' 
@@ -447,12 +523,7 @@ const Roadmap = () => {
 
   const renderCommunityIdeas = () => {
     if (ideasLoading && !ideasData) {
-        return (
-            <div className="flex flex-col items-center justify-center py-20">
-                <Loader2 className="w-10 h-10 text-purple-400 animate-spin mb-4" />
-                <p className="text-gray-400">Loading community ideas...</p>
-            </div>
-        );
+      return null;
     }
     
     if (ideasError) {
@@ -490,12 +561,12 @@ const Roadmap = () => {
                     <div className="flex flex-row sm:flex-col items-center gap-2 sm:min-w-[80px]">
                         <button 
                             onClick={() => handleUpvoteIdea(idea._id, idea.hasVoted)}
-                            disabled={votingId === idea._id}
+                            disabled={pendingVoteIds.has(idea._id)}
                             className={`flex flex-row sm:flex-col items-center justify-center gap-1.5 w-full py-2 px-4 sm:px-2 rounded-xl transition-all border ${
                                 idea.hasVoted 
                                 ? 'bg-orange-500/20 text-orange-400 border-orange-500/30' 
                                 : 'bg-gray-950 text-gray-400 border-white/5 hover:border-white/20 hover:text-white'
-                            } ${(votingId === idea._id || !user) ? 'opacity-50 cursor-not-allowed' : ''}`}
+                            } ${(pendingVoteIds.has(idea._id) || !user) ? 'opacity-50 cursor-not-allowed' : ''}`}
                             title={!user ? "Login required to upvote" : "Upvote"}
                         >
                             <span className="text-sm font-bold">{idea.voteCount || 0}</span>
@@ -694,10 +765,7 @@ const Roadmap = () => {
 
           {/* Loading State */}
           {((activeTab !== 'ideas' && loading) || (activeTab === 'ideas' && ideasLoading && !ideasData)) && (
-            <div className="flex flex-col items-center justify-center py-20">
-              <Loader2 className="w-10 h-10 text-purple-400 animate-spin mb-4" />
-              <p className="text-gray-400">Loading...</p>
-            </div>
+            <RoadmapSkeleton />
           )}
 
           {/* Error State */}
@@ -769,7 +837,7 @@ const Roadmap = () => {
                 config={statusConfig[selectedItem.roadmapStatus] || statusConfig['planned']}
                 onClose={() => setSelectedItem(null)}
                 onUpvote={handleUpvoteRoadmap}
-                isVoting={votingId === selectedItem._id}
+                isVoting={pendingVoteIds.has(selectedItem._id)}
             />
         )}
       </div>

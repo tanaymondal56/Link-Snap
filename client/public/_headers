@@ -48,6 +48,12 @@
 /og-image.*
   Cache-Control: public, max-age=604800, stale-while-revalidate=86400
 
+/grid-pattern.svg
+  Cache-Control: public, max-age=604800, stale-while-revalidate=86400
+
+/browserconfig.xml
+  Cache-Control: public, max-age=604800, stale-while-revalidate=86400
+
 /offline.html
   Cache-Control: public, max-age=0, must-revalidate
 

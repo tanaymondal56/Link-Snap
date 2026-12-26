@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, lazy, Suspense } from 'react';
+import { useState, useEffect, useCallback, useRef, lazy, Suspense } from 'react';
 import {
   CreditCard,
   Users,
@@ -38,6 +38,7 @@ const ManageSubscriptionModal = lazy(
 );
 
 import { useAuth } from '../../context/AuthContext';
+import { AdminSubscriptionsSkeleton, AdminTableSkeleton } from '../../components/ui/Skeletons';
 
 const AdminSubscriptions = () => {
   const { isAuthChecking } = useAuth();
@@ -63,58 +64,103 @@ const AdminSubscriptions = () => {
   const [auditFilter, setAuditFilter] = useState('all');
   const [selectedLog, setSelectedLog] = useState(null); // For viewing details
 
+  const statsAbortRef = useRef(null);
+  const codesAbortRef = useRef(null);
+  const subsAbortRef = useRef(null);
+  const auditAbortRef = useRef(null);
+
   // Stats for Overview
-  const fetchStats = async () => {
+  const fetchStats = useCallback(async (signal) => {
+    const controller = signal ? null : new AbortController();
+    if (controller) {
+      statsAbortRef.current?.abort();
+      statsAbortRef.current = controller;
+    }
+    const activeSignal = signal || controller.signal;
     try {
-      const { data } = await api.get('/admin/subscriptions/stats');
+      const { data } = await api.get('/admin/subscriptions/stats', { signal: activeSignal });
       setStats(data);
     } catch (err) {
+      if (err.name === 'CanceledError' || err.code === 'ERR_CANCELED' || activeSignal?.aborted) {
+        return;
+      }
       console.error('Failed to fetch stats', err);
       showToast.error('Failed to load subscription stats');
     }
-  };
+  }, []);
 
   // Pagination for Codes
   const [codesPage, setCodesPage] = useState(1);
   const [codesTotalPages, setCodesTotalPages] = useState(1);
   // const [totalCodes, setTotalCodes] = useState(0);
 
-  const fetchCodes = async (page = 1) => {
+  const fetchCodes = useCallback(async (page = 1, signal) => {
+    const controller = signal ? null : new AbortController();
+    if (controller) {
+      codesAbortRef.current?.abort();
+      codesAbortRef.current = controller;
+    }
+    const activeSignal = signal || controller.signal;
     setCodesLoading(true);
     try {
-      const { data } = await api.get(`/admin/redeem-codes?page=${page}&limit=20`);
+      const { data } = await api.get(`/admin/redeem-codes?page=${page}&limit=20`, {
+        signal: activeSignal,
+      });
       setCodes(data.codes);
       setCodesPage(data.page);
       setCodesTotalPages(data.pages);
-    } catch {
+    } catch (err) {
+      if (err.name === 'CanceledError' || err.code === 'ERR_CANCELED' || activeSignal?.aborted) {
+        return;
+      }
       showToast.error('Failed to load redeem codes');
     } finally {
-      setCodesLoading(false);
+      if (!activeSignal?.aborted) {
+        setCodesLoading(false);
+      }
     }
-  };
+  }, []);
 
-  const fetchAuditLogs = async (page = 1, action = 'all') => {
+  const fetchAuditLogs = useCallback(async (page = 1, action = 'all', signal) => {
+    const controller = signal ? null : new AbortController();
+    if (controller) {
+      auditAbortRef.current?.abort();
+      auditAbortRef.current = controller;
+    }
+    const activeSignal = signal || controller.signal;
     setAuditLoading(true);
     try {
       const { data } = await api.get(`/admin/subscriptions/audit-logs`, {
         params: { page, limit: 15, action },
+        signal: activeSignal,
       });
       setAuditLogs(data.logs);
       setAuditPage(data.page);
       setAuditTotalPages(data.pages);
-    } catch {
+    } catch (err) {
+      if (err.name === 'CanceledError' || err.code === 'ERR_CANCELED' || activeSignal?.aborted) {
+        return;
+      }
       showToast.error('Failed to load audit logs');
     } finally {
-      setAuditLoading(false);
+      if (!activeSignal?.aborted) {
+        setAuditLoading(false);
+      }
     }
-  };
+  }, []);
 
   // Pagination for Subscribers
   const [subsPage, setSubsPage] = useState(1);
   const [subsTotalPages, setSubsTotalPages] = useState(1);
   // const [totalSubs, setTotalSubs] = useState(0);
 
-  const fetchSubscribers = useCallback(async (page = 1) => {
+  const fetchSubscribers = useCallback(async (page = 1, signal) => {
+    const controller = signal ? null : new AbortController();
+    if (controller) {
+      subsAbortRef.current?.abort();
+      subsAbortRef.current = controller;
+    }
+    const activeSignal = signal || controller.signal;
     setSubsLoading(true);
     try {
       // Use the new tier=paid filter
@@ -124,6 +170,7 @@ const AdminSubscriptions = () => {
           limit: 20,
           tier: 'paid',
         },
+        signal: activeSignal,
       });
       // Handle response structure (AdminUsers logic)
       if (Array.isArray(data)) {
@@ -135,10 +182,15 @@ const AdminSubscriptions = () => {
         setSubsTotalPages(data.pages);
         // setTotalSubs(data.total);
       }
-    } catch {
+    } catch (err) {
+      if (err.name === 'CanceledError' || err.code === 'ERR_CANCELED' || activeSignal?.aborted) {
+        return;
+      }
       showToast.error('Failed to load subscribers');
     } finally {
-      setSubsLoading(false);
+      if (!activeSignal?.aborted) {
+        setSubsLoading(false);
+      }
     }
   }, []);
 
@@ -146,13 +198,28 @@ const AdminSubscriptions = () => {
     // Wait for auth check to complete (ensure token is ready)
     if (isAuthChecking) return;
 
+    const controller = new AbortController();
     const init = async () => {
       setLoading(true);
-      await Promise.all([fetchStats(), fetchCodes(1), fetchSubscribers(1), fetchAuditLogs(1)]);
-      setLoading(false);
+      await Promise.all([
+        fetchStats(controller.signal),
+        fetchCodes(1, controller.signal),
+        fetchSubscribers(1, controller.signal),
+        fetchAuditLogs(1, 'all', controller.signal),
+      ]);
+      if (!controller.signal.aborted) {
+        setLoading(false);
+      }
     };
     init();
-  }, [fetchSubscribers, isAuthChecking]);
+    return () => {
+      controller.abort();
+      statsAbortRef.current?.abort();
+      codesAbortRef.current?.abort();
+      subsAbortRef.current?.abort();
+      auditAbortRef.current?.abort();
+    };
+  }, [fetchStats, fetchCodes, fetchSubscribers, fetchAuditLogs, isAuthChecking]);
 
   // Actions
   const handleGenerateCode = () => setShowGenerateModal(true);
@@ -204,11 +271,7 @@ const AdminSubscriptions = () => {
   };
 
   if (loading && !stats) {
-    return (
-      <div className="flex items-center justify-center h-64">
-        <RefreshCw className="animate-spin text-blue-500" size={32} />
-      </div>
-    );
+    return <AdminSubscriptionsSkeleton />;
   }
 
   return (
@@ -369,7 +432,7 @@ const AdminSubscriptions = () => {
           {/* Mobile Card View */}
           <div className="md:hidden space-y-3">
             {subsLoading ? (
-              <div className="text-center py-8 text-gray-500">Loading subscribers...</div>
+              <AdminTableSkeleton variant="cards" rows={4} />
             ) : subscribers.length === 0 ? (
               <div className="text-center py-8 text-gray-500">No active subscribers found.</div>
             ) : (
@@ -447,11 +510,7 @@ const AdminSubscriptions = () => {
               headers={['User', 'Plan', 'Billing', 'Status', 'Next Bill', 'Joined', 'Actions']}
             >
               {subsLoading ? (
-                <tr>
-                  <td colSpan="7" className="p-8 text-center text-gray-500">
-                    Loading subscribers...
-                  </td>
-                </tr>
+                <AdminTableSkeleton variant="rows" rows={5} columns={7} />
               ) : subscribers.length === 0 ? (
                 <tr>
                   <td colSpan="7" className="p-8 text-center text-gray-500">
@@ -586,7 +645,7 @@ const AdminSubscriptions = () => {
           {/* Mobile Card View */}
           <div className="md:hidden space-y-3">
             {codesLoading ? (
-              <div className="text-center py-8 text-gray-500">Loading codes...</div>
+              <AdminTableSkeleton variant="cards" rows={4} />
             ) : codes.length === 0 ? (
               <div className="text-center py-8 text-gray-500">No redeem codes found.</div>
             ) : (
@@ -691,7 +750,9 @@ const AdminSubscriptions = () => {
                 </tr>
               </thead>
               <tbody>
-                {codes.length === 0 ? (
+                {codesLoading ? (
+                  <AdminTableSkeleton variant="rows" rows={5} columns={6} />
+                ) : codes.length === 0 ? (
                   <tr>
                     <td colSpan={6} className="text-center py-8 text-gray-500">
                       No redeem codes found.
@@ -933,12 +994,7 @@ const AdminSubscriptions = () => {
               </thead>
               <tbody>
                 {auditLoading ? (
-                  <tr>
-                    <td colSpan={7} className="text-center py-8 text-gray-500">
-                      <RefreshCw className="animate-spin inline mr-2" size={16} />
-                      Loading audit logs...
-                    </td>
-                  </tr>
+                  <AdminTableSkeleton variant="rows" rows={5} columns={7} />
                 ) : auditLogs.length === 0 ? (
                   <tr>
                     <td colSpan={7} className="text-center py-8 text-gray-500">

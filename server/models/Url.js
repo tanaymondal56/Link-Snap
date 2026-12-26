@@ -33,9 +33,6 @@ const urlSchema = new mongoose.Schema({
         type: Boolean,
         default: true,
     },
-    qrCode: {
-        type: String, // Base64 string or URL
-    },
     // Safe Browsing Status
     safetyStatus: {
         type: String,

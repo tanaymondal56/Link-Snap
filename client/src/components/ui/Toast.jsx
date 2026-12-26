@@ -1,4 +1,4 @@
-import { useState, useEffect, createContext, useContext, useCallback } from 'react';
+import { useState, useEffect, createContext, useContext, useCallback, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import {
   CheckCircle,
@@ -9,10 +9,12 @@ import {
   Loader2,
   Sparkles,
   Zap,
-  Bell,
   ArrowRight,
   ExternalLink,
 } from 'lucide-react';
+
+const SUPPORTS_POPOVER =
+  typeof HTMLElement !== 'undefined' && 'popover' in HTMLElement.prototype;
 
 // ═══════════════════════════════════════════════════════════════════════════
 // TOAST CONTEXT - Global state management
@@ -147,6 +149,7 @@ const ToastItem = ({ toast, onDismiss, position }) => {
       aria-live="polite"
       className={`
         ${getAnimationClasses()}
+        pointer-events-auto
         relative overflow-hidden
         w-full max-w-[360px] sm:max-w-sm
         rounded-xl sm:rounded-2xl
@@ -272,6 +275,58 @@ const ToastItem = ({ toast, onDismiss, position }) => {
 // ═══════════════════════════════════════════════════════════════════════════
 
 const ToastContainer = ({ toasts, removeToast, position = 'top-right' }) => {
+  const popoverRef = useRef(null);
+  const lastPromotedIdRef = useRef(null);
+  const latestToastId = toasts.length > 0 ? toasts[toasts.length - 1].id : null;
+
+  // Promote toast container to native top-layer via popover="manual" when supported.
+  // Re-promoting when a new toast arrives guarantees toasts stack ABOVE any open <dialog showModal()>.
+  useEffect(() => {
+    if (!SUPPORTS_POPOVER) return;
+    const el = popoverRef.current;
+    if (!el) return;
+
+    if (toasts.length > 0) {
+      const isNewToast = latestToastId !== lastPromotedIdRef.current;
+      try {
+        const isOpen = el.matches(':popover-open');
+        if (isOpen && isNewToast) {
+          el.hidePopover();
+          el.showPopover();
+        } else if (!isOpen) {
+          el.showPopover();
+        }
+        lastPromotedIdRef.current = latestToastId;
+      } catch {
+        // Ignore InvalidStateError if detached or transitioning
+      }
+    } else {
+      lastPromotedIdRef.current = null;
+      try {
+        if (el.matches(':popover-open')) {
+          el.hidePopover();
+        }
+      } catch {
+        // Ignore InvalidStateError
+      }
+    }
+  }, [toasts.length, latestToastId]);
+
+  useEffect(() => {
+    if (!SUPPORTS_POPOVER) return;
+    const el = popoverRef.current;
+    return () => {
+      if (!el) return;
+      try {
+        if (el.matches(':popover-open')) {
+          el.hidePopover();
+        }
+      } catch {
+        // Ignore cleanup errors
+      }
+    };
+  }, []);
+
   // Position classes for different screen positions
   const positionClasses = {
     'top-right': 'top-4 right-4 sm:top-6 sm:right-6',
@@ -286,16 +341,21 @@ const ToastContainer = ({ toasts, removeToast, position = 'top-right' }) => {
   const mobileOverride =
     'max-sm:left-3 max-sm:right-3 max-sm:top-[calc(env(safe-area-inset-top,0px)+12px)] max-sm:bottom-auto max-sm:translate-x-0';
 
+  const containerClasses = `
+    ${SUPPORTS_POPOVER ? 'toast-popover' : ''}
+    fixed z-[9999]
+    ${positionClasses[position]}
+    ${mobileOverride}
+    flex flex-col gap-2 sm:gap-3
+    pointer-events-none
+    max-h-[60vh] sm:max-h-[80vh] overflow-visible
+  `;
+
   return createPortal(
     <div
-      className={`
-        fixed z-[9999]
-        ${positionClasses[position]}
-        ${mobileOverride}
-        flex flex-col gap-2 sm:gap-3
-        pointer-events-none
-        max-h-[60vh] sm:max-h-[80vh] overflow-hidden
-      `}
+      ref={SUPPORTS_POPOVER ? popoverRef : undefined}
+      popover={SUPPORTS_POPOVER ? 'manual' : undefined}
+      className={containerClasses}
       role="region"
       aria-label="Notifications"
       aria-live="polite"

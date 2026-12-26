@@ -1,8 +1,6 @@
-import { createPortal } from 'react-dom';
 import {
   X,
   Clock,
-  ThumbsUp,
   Tag,
   Star,
   Sparkles,
@@ -16,11 +14,9 @@ import {
   Gift,
   Flame,
   Heart,
-  MessageSquare,
-  Maximize2
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { useScrollLock } from '../hooks/useScrollLock';
+import AppDialog from './ui/AppDialog';
 
 // Map icon names to actual Lucide components
 const iconMap = {
@@ -57,49 +53,40 @@ const statusProgress = {
 
 const RoadmapCardModal = ({ item, config, onClose, onUpvote, isVoting }) => {
   const { user } = useAuth();
-  
-  // Mobile & Desktop Scroll Lock
-  useScrollLock(Boolean(item));
 
-  if (!item) return null;
+  const IconComponent = item ? iconMap[item.icon] || Star : Star;
+  const progress = item ? statusProgress[item.roadmapStatus] || 50 : 0;
 
-  const IconComponent = iconMap[item.icon] || Star;
-  const progress = statusProgress[item.roadmapStatus] || 50;
-
-  const handleBackdropClick = (e) => {
-    if (e.target === e.currentTarget && !isVoting) {
+  const handleClose = () => {
+    if (!isVoting) {
       onClose();
     }
   };
 
-  return createPortal(
-    <div 
-      className="fixed inset-0 z-[1000] overflow-y-auto bg-black/75 backdrop-blur-md animate-fade-in"
+  return (
+    <AppDialog
+      isOpen={Boolean(item && config)}
+      onClose={handleClose}
+      titleId="roadmap-card-modal-title"
+      maxWidthClass="max-w-2xl"
+      closeOnBackdrop={!isVoting}
     >
-      <div 
-        className="flex min-h-full items-center justify-center p-3 sm:p-4"
-        style={{
-          paddingTop: 'max(1.5rem, env(safe-area-inset-top))',
-          paddingBottom: 'max(1.5rem, env(safe-area-inset-bottom))'
-        }}
-        onClick={handleBackdropClick}
-      >
-        {/* Modal Content Dialog */}
-        <div 
+      {item && config && (
+        <div
           data-modal-content
-          className="relative w-full max-w-2xl bg-gray-900 border border-white/10 rounded-2xl sm:rounded-3xl shadow-2xl flex flex-col max-h-[85dvh] sm:max-h-[90vh] overflow-hidden my-auto animate-in fade-in zoom-in-95 duration-200 overscroll-contain"
-          onClick={e => e.stopPropagation()}
+          className="relative w-full bg-gray-900 border border-white/10 rounded-2xl sm:rounded-3xl shadow-2xl flex flex-col max-h-[85dvh] sm:max-h-[90vh] overflow-hidden overscroll-contain"
         >
           {/* Header Background Gradient */}
           <div className={`absolute top-0 left-0 right-0 h-32 bg-gradient-to-b ${config.color} opacity-10 pointer-events-none`} />
 
           {/* Floating Close Button */}
           <button
-            onClick={onClose}
+            type="button"
+            onClick={handleClose}
             aria-label="Close modal"
             className="absolute top-3 right-3 sm:top-4 sm:right-4 z-50 p-2 sm:p-2.5 rounded-full bg-gray-800/80 text-gray-300 hover:text-white border border-white/10 backdrop-blur-md shadow-lg transition-all active:scale-95"
           >
-            <X className="w-5 h-5" />
+            <X className="w-5 h-5" aria-hidden="true" />
           </button>
 
           <div className="p-5 pb-4 sm:p-8 sm:pb-6 overflow-y-auto custom-scrollbar relative z-10">
@@ -127,7 +114,7 @@ const RoadmapCardModal = ({ item, config, onClose, onUpvote, isVoting }) => {
                 <IconComponent className="w-6 h-6 sm:w-8 sm:h-8 text-white" />
               </div>
               <div>
-                <h2 className="text-xl sm:text-3xl font-bold text-white mb-2 leading-tight">
+                <h2 id="roadmap-card-modal-title" className="text-xl sm:text-3xl font-bold text-white mb-2 leading-tight">
                   {item.title}
                 </h2>
                 {item.description && (
@@ -212,9 +199,8 @@ const RoadmapCardModal = ({ item, config, onClose, onUpvote, isVoting }) => {
             )}
           </div>
         </div>
-      </div>
-    </div>,
-    document.body
+      )}
+    </AppDialog>
   );
 };
 

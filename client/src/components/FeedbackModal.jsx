@@ -1,10 +1,9 @@
 import { useState } from 'react';
-import { createPortal } from 'react-dom';
 import { X, MessageSquare, Bug, Lightbulb, HelpCircle, Send, Loader2, CheckCircle } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import api from '../api/axios';
 import showToast from '../utils/toastUtils';
-import { useScrollLock } from '../hooks/useScrollLock';
+import AppDialog from './ui/AppDialog';
 
 const feedbackTypes = [
   { id: 'feature_request', label: 'Feature Request', icon: Lightbulb, color: 'text-purple-400', bg: 'bg-purple-500/20' },
@@ -15,9 +14,6 @@ const feedbackTypes = [
 
 const FeedbackModal = ({ isOpen, onClose, defaultType = 'feature_request' }) => {
   const { user } = useAuth();
-  
-  // Scroll Lock
-  useScrollLock(isOpen);
 
   const [formData, setFormData] = useState({
     type: defaultType,
@@ -109,24 +105,25 @@ const FeedbackModal = ({ isOpen, onClose, defaultType = 'feature_request' }) => 
     }
   };
 
-  const handleBackdropClick = (e) => {
-    if (e.target === e.currentTarget && !loading) {
+  const handleClose = () => {
+    if (!loading) {
       onClose();
     }
   };
 
-  if (!isOpen) return null;
-
-  return createPortal(
-    <div 
-      className="fixed inset-0 z-[1000] overflow-y-auto bg-black/60 backdrop-blur-sm animate-fade-in"
-      onClick={handleBackdropClick}
+  return (
+    <AppDialog
+      isOpen={isOpen}
+      onClose={handleClose}
+      titleId={success ? undefined : 'feedback-modal-title'}
+      ariaLabel="Share Your Feedback"
+      maxWidthClass="max-w-lg"
+      closeOnBackdrop={!loading}
     >
-      <div 
-        className="flex min-h-full items-start justify-center p-4 sm:items-center sm:pt-4"
-        style={{ paddingTop: 'max(2.5rem, env(safe-area-inset-top))' }}
+      <div
+        data-modal-content
+        className="relative w-full bg-gray-900 border border-white/10 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[85dvh] overscroll-contain"
       >
-        <div data-modal-content className="relative w-full max-w-lg bg-gray-900 border border-white/10 rounded-2xl shadow-2xl animate-slide-up overflow-hidden flex flex-col my-8 max-h-[85dvh] overscroll-contain">
         {/* Success State */}
         {success ? (
           <div className="flex flex-col items-center justify-center py-16 px-8">
@@ -147,16 +144,20 @@ const FeedbackModal = ({ isOpen, onClose, defaultType = 'feature_request' }) => 
                   <MessageSquare className="w-5 h-5 text-purple-400" />
                 </div>
                 <div>
-                  <h2 className="text-lg font-bold text-white">Share Your Feedback</h2>
+                  <h2 id="feedback-modal-title" className="text-lg font-bold text-white">
+                    Share Your Feedback
+                  </h2>
                   <p className="text-sm text-gray-400">Help us improve Link Snap</p>
                 </div>
               </div>
               <button
-                onClick={onClose}
+                type="button"
+                onClick={handleClose}
                 disabled={loading}
+                aria-label="Close modal"
                 className="p-2 text-gray-400 hover:text-white hover:bg-white/5 rounded-lg transition-colors disabled:opacity-50"
               >
-                <X size={20} />
+                <X size={20} aria-hidden="true" />
               </button>
             </div>
 
@@ -316,9 +317,7 @@ const FeedbackModal = ({ isOpen, onClose, defaultType = 'feature_request' }) => 
           </>
         )}
       </div>
-      </div>
-    </div>,
-    document.body
+    </AppDialog>
   );
 };
 

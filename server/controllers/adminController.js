@@ -488,6 +488,40 @@ export const updateUserStatus = async (req, res, next) => {
     }
 };
 
+// @desc    Force logout all active sessions for a target user
+// @route   POST /api/admin/users/:userId/force-logout
+// @access  Admin (Master Admin required for admin targets)
+export const forceLogoutUser = async (req, res, next) => {
+    try {
+        const { userId } = req.params;
+        if (!mongoose.Types.ObjectId.isValid(userId)) {
+            return res.status(400).json({ message: 'Invalid user ID format' });
+        }
+
+        const user = await User.findById(userId).select('_id email role username').lean();
+        if (!user) {
+            return res.status(404).json({ message: 'User not found' });
+        }
+
+        // Only master_admin may force-logout admin or master_admin accounts
+        if ((user.role === 'admin' || user.role === 'master_admin') && req.user.role !== 'master_admin') {
+            return res.status(403).json({ message: 'Only master admins can force-logout admin accounts' });
+        }
+
+        const terminatedCount = await terminateAllUserSessions(user._id);
+        await redisDel(`ls:user:${user._id}`).catch(() => {});
+
+        logger.info(`[Admin] ${req.user.email || req.user._id} force-logged out user ${user._id} (${terminatedCount} session(s) terminated)`);
+
+        res.json({
+            message: `Terminated ${terminatedCount} active session(s) for user`,
+            terminatedCount,
+        });
+    } catch (error) {
+        next(error);
+    }
+};
+
 // @desc    Update user role (Promote/Demote)
 // @route   PATCH /api/admin/users/:id/role
 // @access  Admin
@@ -635,6 +669,15 @@ export const deleteUser = async (req, res, next) => {
     }
 };
 
+const formatSettingsResponse = (settings) => {
+    const settingsObj = typeof settings.toObject === 'function' ? settings.toObject() : { ...settings };
+    settingsObj.emailPassword = settings.emailPassword ? '••••••••' : '';
+    settingsObj.turnstileAnonEnabled = Boolean(settingsObj.turnstileAnonEnabled);
+    settingsObj.turnstileSecretConfigured = Boolean(process.env.TURNSTILE_SECRET_KEY?.trim());
+    settingsObj.turnstileSiteKeyConfigured = Boolean(process.env.TURNSTILE_SITE_KEY?.trim());
+    return settingsObj;
+};
+
 // @desc    Get system settings
 // @route   GET /api/admin/settings
 // @access  Admin
@@ -645,11 +688,7 @@ export const getSettings = async (req, res, next) => {
             settings = await Settings.create({});
         }
 
-        // Return settings with masked password
-        const settingsObj = typeof settings.toObject === 'function' ? settings.toObject() : { ...settings };
-        settingsObj.emailPassword = settings.emailPassword ? '••••••••' : '';
-
-        res.json(settingsObj);
+        res.json(formatSettingsResponse(settings));
     } catch (error) {
         next(error);
     }
@@ -677,8 +716,24 @@ export const updateSettings = async (req, res, next) => {
             safeBrowsingAutoCheck,
             emailProvider,
             emailUsername,
-            requireEmailVerification
+            requireEmailVerification,
+            turnstileAnonEnabled,
         } = req.body;
+
+        if (turnstileAnonEnabled !== undefined) {
+            if (typeof turnstileAnonEnabled !== 'boolean') {
+                return res.status(400).json({ message: 'turnstileAnonEnabled must be a boolean' });
+            }
+            if (
+                turnstileAnonEnabled === true &&
+                (!process.env.TURNSTILE_SECRET_KEY?.trim() || !process.env.TURNSTILE_SITE_KEY?.trim())
+            ) {
+                return res.status(400).json({
+                    message: 'Configure TURNSTILE_SECRET_KEY and TURNSTILE_SITE_KEY on the server before enabling Turnstile.',
+                });
+            }
+            settings.turnstileAnonEnabled = turnstileAnonEnabled;
+        }
 
         if (requireEmailVerification !== undefined) {
             settings.requireEmailVerification = requireEmailVerification;
@@ -723,11 +778,7 @@ export const updateSettings = async (req, res, next) => {
         await invalidateSettings();
         logger.debug('[updateSettings] Settings saved successfully!');
 
-        // Return settings with masked password
-        const settingsObj = typeof settings.toObject === 'function' ? settings.toObject() : { ...settings };
-        settingsObj.emailPassword = settings.emailPassword ? '••••••••' : '';
-
-        res.json(settingsObj);
+        res.json(formatSettingsResponse(settings));
     } catch (error) {
         next(error);
     }

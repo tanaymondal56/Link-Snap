@@ -6,6 +6,7 @@
 // Architecture:
 //   Browser → CF Pages (yourdomain.com)
 //     → /api/* → this function
+//       → optional CF Cache API lookup for strictly public, unauthenticated GET allowlist
 //       → strips spoofable client headers & injects CF Access Service Token + BFF secret
 //         → api.lksnp.qzz.io (protected by CF Access — only accepts Service Tokens)
 //           → Cloudflare Tunnel → K8s backend service
@@ -39,6 +40,23 @@ const SPOOFABLE_INTERNAL_HEADERS = [
   'x-linksnap-client',
 ];
 
+// Strictly public, non-personalized GET endpoints eligible for Cloudflare Cache API.
+// NEVER add auth, dbsc, url, analytics, admin, or webhook routes here.
+const EDGE_CACHEABLE_GET_PATHS = new Set([
+  '/api/changelog/version',
+  '/api/changelog',
+  '/api/changelog/roadmap',
+  '/api/subscription/pricing',
+]);
+
+// Public endpoints that return per-user fields (e.g. hasVoted) when auth cookies are present.
+const PERSONALIZED_IF_AUTH_COOKIE_PATHS = new Set(['/api/changelog/roadmap']);
+
+// Only allowlisted pagination query params are preserved in synthetic cache keys.
+const SAFE_CACHE_QUERY_PARAMS = ['page', 'limit', 'skip'];
+
+const AUTH_COOKIE_RE = /(?:^|;\s*)(?:access_token|jwt)=/;
+
 const JSON_ERROR_HEADERS = {
   'Content-Type': 'application/json',
   'Cache-Control': 'no-store',
@@ -47,6 +65,19 @@ const JSON_ERROR_HEADERS = {
 };
 
 const isNullBodyStatus = (status) => status === 204 || status === 205 || status === 304;
+
+const normalizePath = (pathname) => (pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname);
+
+const buildEdgeCacheKey = (reqUrl, normalizedPath) => {
+  const canonical = new URL(normalizedPath, reqUrl.origin);
+  for (const key of SAFE_CACHE_QUERY_PARAMS) {
+    const val = reqUrl.searchParams.get(key);
+    if (val !== null && val !== '') {
+      canonical.searchParams.set(key, val);
+    }
+  }
+  return new Request(canonical.toString(), { method: 'GET' });
+};
 
 export async function onRequest(context) {
   const { request, env } = context;
@@ -64,7 +95,37 @@ export async function onRequest(context) {
 
   // Preserve the /api pathname and query string when forwarding to backend
   const url = new URL(request.url);
+  const normalizedPath = normalizePath(url.pathname);
   const targetUrl = `${apiBase}${url.pathname}${url.search}`;
+
+  // Safe edge caching via Cloudflare Cache API for strictly public GET allowlist
+  const edgeCache = typeof caches !== 'undefined' && caches.default ? caches.default : null;
+  const hasAuthHeader = Boolean(request.headers.get('authorization'));
+  const hasAuthCookie = AUTH_COOKIE_RE.test(request.headers.get('cookie') || '');
+  const isCacheEligibleRequest =
+    request.method === 'GET' &&
+    EDGE_CACHEABLE_GET_PATHS.has(normalizedPath) &&
+    !hasAuthHeader &&
+    !(PERSONALIZED_IF_AUTH_COOKIE_PATHS.has(normalizedPath) && hasAuthCookie);
+
+  let cacheKey = null;
+  if (edgeCache && isCacheEligibleRequest) {
+    cacheKey = buildEdgeCacheKey(url, normalizedPath);
+    try {
+      const cached = await edgeCache.match(cacheKey);
+      if (cached) {
+        const hitHeaders = new Headers(cached.headers);
+        hitHeaders.set('X-Edge-Cache', 'HIT');
+        return new Response(cached.body, {
+          status: cached.status,
+          statusText: cached.statusText,
+          headers: hitHeaders,
+        });
+      }
+    } catch (cacheErr) {
+      console.warn('[BFF] Edge cache lookup failed:', cacheErr.message);
+    }
+  }
 
   // Clone headers, strip spoofable internal & hop-by-hop headers, then inject secrets
   const headers = new Headers(request.headers);
@@ -134,9 +195,11 @@ export async function onRequest(context) {
     }
 
     // Preserve multiple Set-Cookie headers (Fetch Headers constructor folds them by default)
+    let hasSetCookie = responseHeaders.has('set-cookie');
     if (typeof response.headers.getSetCookie === 'function') {
       const cookies = response.headers.getSetCookie();
       if (cookies && cookies.length > 0) {
+        hasSetCookie = true;
         responseHeaders.delete('set-cookie');
         for (const cookie of cookies) {
           responseHeaders.append('set-cookie', cookie);
@@ -148,11 +211,56 @@ export async function onRequest(context) {
     if (hasNoBody && response.body) {
       context.waitUntil(response.body.cancel().catch(() => {}));
     }
-    return new Response(hasNoBody ? null : response.body, {
+
+    // Determine whether this response is strictly safe to store in Cloudflare Cache API
+    const cacheControl = (responseHeaders.get('cache-control') || '').toLowerCase();
+    const isCacheableResponse =
+      Boolean(edgeCache && cacheKey) &&
+      isCacheEligibleRequest &&
+      response.status === 200 &&
+      !hasNoBody &&
+      !hasSetCookie &&
+      !cacheControl.includes('private') &&
+      !cacheControl.includes('no-store');
+
+    if (isCacheableResponse) {
+      responseHeaders.set('X-Edge-Cache', 'MISS');
+    } else if (isCacheEligibleRequest) {
+      responseHeaders.set('X-Edge-Cache', 'BYPASS');
+    }
+
+    const clientResponse = new Response(hasNoBody ? null : response.body, {
       status: response.status,
       statusText: response.statusText,
       headers: responseHeaders,
     });
+
+    if (isCacheableResponse) {
+      const cloned = clientResponse.clone();
+      const cacheHeaders = new Headers(cloned.headers);
+      // Remove origin legacy/anti-proxy headers (set globally before route-level Cache-Control)
+      // so Cloudflare Cache API honors the endpoint's public Cache-Control max-age cleanly.
+      cacheHeaders.delete('set-cookie');
+      cacheHeaders.delete('pragma');
+      cacheHeaders.delete('expires');
+      cacheHeaders.delete('surrogate-control');
+      cacheHeaders.delete('x-edge-cache');
+      if (!/(?:max-age|s-maxage)=\d+/.test(cacheControl)) {
+        cacheHeaders.set('Cache-Control', 'public, max-age=60, s-maxage=60');
+      }
+      const cacheableResponse = new Response(cloned.body, {
+        status: cloned.status,
+        statusText: cloned.statusText,
+        headers: cacheHeaders,
+      });
+      context.waitUntil(
+        edgeCache
+          .put(cacheKey, cacheableResponse)
+          .catch((cacheErr) => console.warn('[BFF] Edge cache put failed:', cacheErr.message))
+      );
+    }
+
+    return clientResponse;
   } catch (err) {
     if (controller.signal.aborted) {
       console.error('[BFF] Upstream fetch timed out after 30s');

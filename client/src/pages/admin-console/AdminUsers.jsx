@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, lazy, Suspense } from 'react';
+import { useState, useEffect, useCallback, useRef, lazy, Suspense } from 'react';
 import { 
   Search, 
   Filter, 
@@ -19,7 +19,8 @@ import {
   ChevronRight,
   Loader2,
   Crown,
-  Zap
+  Zap,
+  LogOut
 } from 'lucide-react';
 import GlassTable from '../../components/admin-console/ui/GlassTable';
 import api from '../../api/axios';
@@ -37,10 +38,12 @@ import { usePullToRefresh } from '../../hooks/usePullToRefresh';
 import IdBadge from '../../components/ui/IdBadge';
 
 import { useAuth } from '../../context/AuthContext';
+import { AdminTableSkeleton } from '../../components/ui/Skeletons';
 
 const AdminUsers = () => {
-  const { isAuthChecking } = useAuth();
+  const { user: currentUser, isAuthChecking } = useAuth();
   const confirm = useConfirm();
+  const fetchAbortRef = useRef(null);
   const [users, setUsers] = useState([]);
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
@@ -73,6 +76,9 @@ const AdminUsers = () => {
   }, [searchTerm]);
 
   const fetchUsers = useCallback(async () => {
+    fetchAbortRef.current?.abort();
+    const controller = new AbortController();
+    fetchAbortRef.current = controller;
     setLoading(true);
     try {
       const { data } = await api.get('/admin/users', {
@@ -81,7 +87,8 @@ const AdminUsers = () => {
               limit: 20,
               search: debouncedSearch,
               role: filterRole
-          }
+          },
+          signal: controller.signal,
       });
       // Handle both paginated and legacy array response structures gracefully
       if (Array.isArray(data)) {
@@ -93,10 +100,15 @@ const AdminUsers = () => {
           setTotalPages(data.pages);
           setTotalUsers(data.total);
       }
-    } catch {
+    } catch (err) {
+      if (err.name === 'CanceledError' || err.code === 'ERR_CANCELED' || controller.signal.aborted) {
+          return;
+      }
       showToast.error('Failed to load users');
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) {
+          setLoading(false);
+      }
     }
   }, [page, debouncedSearch, filterRole]);
 
@@ -105,6 +117,9 @@ const AdminUsers = () => {
     if (!isAuthChecking) {
       fetchUsers();
     }
+    return () => {
+      fetchAbortRef.current?.abort();
+    };
   }, [fetchUsers, isAuthChecking]);
 
   const handleRefresh = async () => {
@@ -221,6 +236,37 @@ const AdminUsers = () => {
     }
   };
 
+  const handleForceLogout = async (targetUser) => {
+    setOpenActionId(null);
+    const confirmed = await confirm({
+      title: 'Force Logout All Sessions?',
+      message: `This will immediately terminate all active sessions for ${targetUser.email} and require them to sign in again.`,
+      confirmText: 'Force Logout',
+      variant: 'warning',
+    });
+    if (!confirmed) return;
+
+    try {
+      const { data } = await api.post(`/admin/users/${targetUser._id}/force-logout`);
+      const count = typeof data?.terminatedCount === 'number' ? data.terminatedCount : null;
+      showToast.success(
+        data?.message ||
+          (count !== null
+            ? `Terminated ${count} active session${count === 1 ? '' : 's'}`
+            : 'All user sessions terminated')
+      );
+    } catch (err) {
+      showToast.error(err.response?.data?.message || 'Failed to force logout user');
+    }
+  };
+
+  const canForceLogout = (targetUser) => {
+    if (!targetUser || targetUser._id === currentUser?._id) return false;
+    if (targetUser.role === 'master_admin') return false;
+    if (targetUser.role === 'admin' && currentUser?.role !== 'master_admin') return false;
+    return true;
+  };
+
   // Callback to update user after subscription change
   const handleUserUpdate = (updatedUser) => {
     setUsers(users.map(u => u._id === updatedUser._id ? { ...u, ...updatedUser } : u));
@@ -327,7 +373,7 @@ const AdminUsers = () => {
       {/* Mobile Card View */}
       <div className="md:hidden space-y-4">
         {loading ? (
-          <div className="text-center py-8 text-gray-500">Loading users...</div>
+          <AdminTableSkeleton variant="cards" rows={4} />
         ) : users.length === 0 ? (
           <div className="text-center py-8 text-gray-500">No users found</div>
         ) : (
@@ -412,6 +458,14 @@ const AdminUsers = () => {
                     <Shield size={16} />
                     {user.role === 'admin' ? 'Demote to User' : 'Promote to Admin'}
                   </button>
+                  {canForceLogout(user) && (
+                    <button
+                      onClick={() => handleForceLogout(user)}
+                      className="w-full flex items-center gap-2 px-4 py-3 hover:bg-white/5 text-amber-400"
+                    >
+                      <LogOut size={16} /> Force Logout All Sessions
+                    </button>
+                  )}
                   <button
                     onClick={() => handleDeleteUser(user._id)}
                     className="w-full flex items-center gap-2 px-4 py-3 hover:bg-white/5 text-red-400"
@@ -429,9 +483,7 @@ const AdminUsers = () => {
       <div className="hidden md:block">
         <GlassTable headers={['User', 'ID', 'Username', 'Name', 'Role', 'Status', 'Joined', 'Actions']}>
         {loading ? (
-          <tr>
-            <td colSpan="8" className="p-8 text-center text-gray-500">Loading users...</td>
-          </tr>
+          <AdminTableSkeleton variant="rows" rows={6} columns={8} />
         ) : users.length === 0 ? (
           <tr>
             <td colSpan="8" className="p-8 text-center text-gray-500">No users found</td>
@@ -587,6 +639,14 @@ const AdminUsers = () => {
                           {isUserBanned(user) ? <UserCheck size={16} /> : <UserX size={16} />} 
                           {isUserBanned(user) ? 'Unban User' : 'Ban User'}
                         </button>
+                        {canForceLogout(user) && (
+                          <button
+                            onClick={() => handleForceLogout(user)}
+                            className="w-full text-left px-4 py-3 text-sm hover:bg-amber-500/10 text-amber-400 flex items-center gap-2"
+                          >
+                            <LogOut size={16} /> Force Logout All Sessions
+                          </button>
+                        )}
                         <button 
                           onClick={() => handleDeleteUser(user._id)}
                           className="w-full text-left px-4 py-3 text-sm hover:bg-red-500/10 text-red-400 flex items-center gap-2 border-t border-white/5"

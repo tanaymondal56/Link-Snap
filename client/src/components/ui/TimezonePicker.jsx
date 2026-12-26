@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect, useMemo, memo, useCallback } from 'react';
-import { createPortal } from 'react-dom';
 import { Globe, Check, ChevronDown, Clock, Search, X } from 'lucide-react';
+import AppDialog from './AppDialog';
 
 // Comprehensive IANA timezones with search keywords (country, cities, aliases)
 const TIMEZONE_GROUPS = [
@@ -319,24 +319,11 @@ const TimezonePicker = ({ value, onChange }) => {
     };
   }, [isOpen]);
 
-  // Close on escape
-  useEffect(() => {
-    const handleEscape = (e) => {
-      if (e.key === 'Escape' && isOpen) {
-        setIsOpen(false);
-        setSearch('');
-      }
-    };
-    document.addEventListener('keydown', handleEscape);
-    return () => document.removeEventListener('keydown', handleEscape);
-  }, [isOpen]);
-
   // Focus search on open
   useEffect(() => {
-    if (isOpen && searchInputRef.current) {
-      // Delay to ensure modal is mounted
-      setTimeout(() => searchInputRef.current?.focus(), 100);
-    }
+    if (!isOpen) return;
+    const t = setTimeout(() => searchInputRef.current?.focus(), 100);
+    return () => clearTimeout(t);
   }, [isOpen]);
 
   // Precompute formatted times once per minute while open (reused by both search and list render)
@@ -410,7 +397,9 @@ const TimezonePicker = ({ value, onChange }) => {
       {/* Header with Search */}
       <div className="p-3 border-b border-gray-700/50 bg-gray-900 sticky top-0 z-10">
         <div className="flex items-center justify-between mb-3">
-          <h3 className="text-sm font-semibold text-white">Select Timezone</h3>
+          <h3 id="timezone-picker-title" className="text-sm font-semibold text-white">
+            Select Timezone
+          </h3>
           <button
             type="button"
             onClick={handleClose}
@@ -560,30 +549,22 @@ const TimezonePicker = ({ value, onChange }) => {
         </div>
       </button>
 
-      {/* Modal - Portal to body */}
-      {isOpen && createPortal(
-        <div className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center">
-          {/* Backdrop */}
-          <div 
-            className="absolute inset-0 bg-black/60 backdrop-blur-sm"
-            onClick={handleClose}
-          />
-          
-          {/* Modal Content */}
-          <div 
-            className="relative z-10 bg-gray-900 border border-gray-700 shadow-2xl overflow-hidden flex flex-col
-              w-full h-[85dvh] rounded-t-2xl
-              sm:w-[420px] sm:max-w-[90vw] sm:h-auto sm:max-h-[500px] sm:rounded-2xl sm:m-4"
-            onClick={(e) => e.stopPropagation()}
+      {/* Top-layer nested modal so picker stacks above parent <AppDialog> */}
+      <AppDialog
+        isOpen={isOpen}
+        onClose={handleClose}
+        titleId="timezone-picker-title"
+        maxWidthClass="max-w-md"
+      >
+        {isOpen && (
+          <div
+            data-modal-content
+            className="relative w-full bg-gray-900 border border-gray-700 shadow-2xl overflow-hidden flex flex-col h-[85dvh] sm:h-auto sm:max-h-[500px] rounded-2xl overscroll-contain"
           >
-            {/* Mobile handle */}
-            <div className="sm:hidden w-12 h-1 bg-gray-600 rounded-full mx-auto mt-2 mb-1" />
-            
             {dropdownContent}
           </div>
-        </div>,
-        document.body
-      )}
+        )}
+      </AppDialog>
     </div>
   );
 };

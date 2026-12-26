@@ -1,5 +1,4 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { createPortal } from 'react-dom';
 import {
   X,
   Link as LinkIcon,
@@ -7,7 +6,6 @@ import {
   Check,
   AlertCircle,
   Loader2,
-  ExternalLink,
   Clock,
   Lock,
   Eye,
@@ -15,6 +13,7 @@ import {
   Crown,
   Globe,
   Info,
+  Tag,
   ChevronUp,
   ChevronDown,
   ChevronRight,
@@ -24,13 +23,29 @@ import api from '../api/axios';
 import showToast from '../utils/toastUtils';
 import { getDomain } from '../utils/urlHelper';
 
-import { useScrollLock } from '../hooks/useScrollLock';
 import { Link } from 'react-router';
 import { ProBadge } from './subscription/PremiumField';
 import { usePremiumField } from '../hooks/usePremiumField';
 import DeviceTargetingSection from './DeviceTargetingSection';
 import TimeRoutingSection from './TimeRoutingSection';
+import AppDialog from './ui/AppDialog';
 import { toInputDateTime } from '../utils/dateUtils';
+
+const UTM_FIELDS = [
+  { key: 'utm_source', label: 'Source', placeholder: 'e.g., newsletter, twitter' },
+  { key: 'utm_medium', label: 'Medium', placeholder: 'e.g., email, social, cpc' },
+  { key: 'utm_campaign', label: 'Campaign', placeholder: 'e.g., spring_launch' },
+  { key: 'utm_term', label: 'Term', placeholder: 'e.g., url_shortener' },
+  { key: 'utm_content', label: 'Content', placeholder: 'e.g., header_cta', fullWidth: true },
+];
+
+const EMPTY_UTM_PARAMS = {
+  utm_source: '',
+  utm_medium: '',
+  utm_campaign: '',
+  utm_term: '',
+  utm_content: '',
+};
 
 // Expiration presets
 const EXPIRATION_OPTIONS = [
@@ -57,6 +72,27 @@ const isValidUrl = (input) => {
   if (!input) return false;
   const normalized = normalizeUrl(input);
   return /^https?:\/\/[a-zA-Z0-9-]+(\.[a-zA-Z]{2,})+/.test(normalized);
+};
+
+// Safely append non-empty UTM parameters to a normalized destination URL
+const buildUrlWithUtm = (rawUrl, utmParams) => {
+  const normalized = normalizeUrl(rawUrl);
+  if (!normalized) return '';
+
+  const activeEntries = UTM_FIELDS.map(({ key }) => [key, (utmParams?.[key] || '').trim()]).filter(
+    ([, val]) => val.length > 0
+  );
+  if (activeEntries.length === 0) return normalized;
+
+  try {
+    const parsed = new URL(normalized);
+    for (const [key, val] of activeEntries) {
+      parsed.searchParams.set(key, val);
+    }
+    return parsed.toString();
+  } catch {
+    return normalized;
+  }
 };
 
 // Check if a datetime-local value is in the past (for mobile browser fallback)
@@ -97,6 +133,8 @@ const CreateLinkModal = ({ isOpen, onClose, onSuccess }) => {
   const [customAlias, setCustomAlias] = useState('');
   const [isCreating, setIsCreating] = useState(false);
   const [honeypotTrap, setHoneypotTrap] = useState('');
+  const [showUtmBuilder, setShowUtmBuilder] = useState(false);
+  const [utmParams, setUtmParams] = useState(EMPTY_UTM_PARAMS);
   const mountTsRef = useRef(0);
 
   useEffect(() => {
@@ -188,10 +226,18 @@ const CreateLinkModal = ({ isOpen, onClose, onSuccess }) => {
     setShowBottomArrow(scrollTop + clientHeight < scrollHeight - 20);
   }, []);
 
-  // Check scroll when tab changes
+  // Check scroll when tab, UTM builder, or open state changes
   useEffect(() => {
-    setTimeout(checkScroll, 100); // Wait for content to render
-  }, [activeTab, checkScroll]);
+    if (!isOpen) return;
+    const t = setTimeout(() => {
+      checkScroll();
+      checkTabScroll();
+    }, 100); // Wait for content to render
+    return () => clearTimeout(t);
+  }, [activeTab, showUtmBuilder, isOpen, checkScroll, checkTabScroll]);
+
+  const activeUtmCount = UTM_FIELDS.filter(({ key }) => (utmParams[key] || '').trim().length > 0).length;
+  const utmPreviewUrl = activeUtmCount > 0 && isValidUrl(url) ? buildUrlWithUtm(url, utmParams) : '';
 
   // Calculate badges/indicators
   const settingsActive =
@@ -239,9 +285,11 @@ const CreateLinkModal = ({ isOpen, onClose, onSuccess }) => {
 
   // Save form draft to localStorage (excluding sensitive data like password)
   const saveDraft = useCallback(() => {
+    const hasUtm = UTM_FIELDS.some(({ key }) => (utmParams[key] || '').trim().length > 0);
     const draft = {
       url,
       customAlias,
+      utmParams,
       expiresIn,
       customExpiresAt,
       // Do NOT save password or password-enabled state to localStorage - security best practice & prevents CodeQL alerts
@@ -256,6 +304,7 @@ const CreateLinkModal = ({ isOpen, onClose, onSuccess }) => {
     if (
       url ||
       customAlias ||
+      hasUtm ||
       deviceRedirects?.rules?.length > 0 ||
       enableSchedule ||
       timeRedirects?.rules?.length > 0
@@ -265,6 +314,7 @@ const CreateLinkModal = ({ isOpen, onClose, onSuccess }) => {
   }, [
     url,
     customAlias,
+    utmParams,
     expiresIn,
     customExpiresAt,
     deviceRedirects,
@@ -285,6 +335,22 @@ const CreateLinkModal = ({ isOpen, onClose, onSuccess }) => {
 
           setUrl(draft.url || '');
           setCustomAlias(draft.customAlias || '');
+
+          if (draft.utmParams && typeof draft.utmParams === 'object') {
+            const restoredUtm = {
+              utm_source: typeof draft.utmParams.utm_source === 'string' ? draft.utmParams.utm_source : '',
+              utm_medium: typeof draft.utmParams.utm_medium === 'string' ? draft.utmParams.utm_medium : '',
+              utm_campaign: typeof draft.utmParams.utm_campaign === 'string' ? draft.utmParams.utm_campaign : '',
+              utm_term: typeof draft.utmParams.utm_term === 'string' ? draft.utmParams.utm_term : '',
+              utm_content: typeof draft.utmParams.utm_content === 'string' ? draft.utmParams.utm_content : '',
+            };
+            setUtmParams(restoredUtm);
+            if (Object.values(restoredUtm).some((v) => v.trim().length > 0)) {
+              setShowUtmBuilder(true);
+            }
+          } else {
+            setUtmParams(EMPTY_UTM_PARAMS);
+          }
 
           // Check if saved expiration date is now in the past
           if (draft.expiresIn === 'custom' && draft.customExpiresAt) {
@@ -385,22 +451,21 @@ const CreateLinkModal = ({ isOpen, onClose, onSuccess }) => {
     }
   }, [isOpen, loadDraft]);
 
-  // Scroll Lock
-  useScrollLock(isOpen);
-
   // Save draft periodically and on changes
   useEffect(() => {
     if (isOpen) {
       const timer = setTimeout(saveDraft, 500); // Debounced save
       return () => clearTimeout(timer);
     }
-  }, [isOpen, url, customAlias, expiresIn, customExpiresAt, deviceRedirects, saveDraft]);
+  }, [isOpen, url, customAlias, utmParams, expiresIn, customExpiresAt, deviceRedirects, saveDraft]);
 
   // Reset form when modal closes (but don't clear draft - that happens on success)
   useEffect(() => {
     if (!isOpen) {
       setUrl('');
       setCustomAlias('');
+      setUtmParams(EMPTY_UTM_PARAMS);
+      setShowUtmBuilder(false);
       setExpiresIn('never');
       setCustomExpiresAt('');
       setEnablePassword(false);
@@ -444,7 +509,7 @@ const CreateLinkModal = ({ isOpen, onClose, onSuccess }) => {
 
     try {
       const payload = {
-        originalUrl: normalizeUrl(url),
+        originalUrl: buildUrlWithUtm(url, utmParams),
       };
 
       if (!aliasField.isLocked && customAlias && customAlias.length >= 3) {
@@ -550,14 +615,16 @@ const CreateLinkModal = ({ isOpen, onClose, onSuccess }) => {
     setCustomAlias(value.slice(0, 20)); // Max 20 chars
   };
 
-  if (!isOpen) return null;
-
-  return createPortal(
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 backdrop-blur-sm bg-gray-900/80">
+  return (
+    <AppDialog
+      isOpen={isOpen}
+      onClose={onClose}
+      titleId="create-link-modal-title"
+      maxWidthClass="max-w-2xl"
+    >
       <div
         data-modal-content
-        className="relative w-full max-w-2xl bg-gray-900 border border-gray-800 rounded-2xl shadow-xl max-h-[90dvh] flex flex-col overflow-hidden overscroll-contain"
-        onClick={(e) => e.stopPropagation()}
+        className="relative w-full bg-gray-900 border border-gray-800 rounded-2xl shadow-xl max-h-[90dvh] flex flex-col overflow-hidden overscroll-contain"
       >
         {/* Zero-Overhead Honeypot Trap */}
         <div style={{ position: 'absolute', opacity: 0, pointerEvents: 'none', left: '-9999px', height: 0, overflow: 'hidden' }} aria-hidden="true" tabIndex={-1}>
@@ -576,16 +643,21 @@ const CreateLinkModal = ({ isOpen, onClose, onSuccess }) => {
         {/* Header */}
         <div className="flex items-center justify-between p-6 border-b border-gray-800 shrink-0">
           <div>
-            <h2 className="text-xl font-bold bg-clip-text text-transparent bg-gradient-to-r from-violet-400 to-purple-400">
+            <h2
+              id="create-link-modal-title"
+              className="text-xl font-bold bg-clip-text text-transparent bg-gradient-to-r from-violet-400 to-purple-400"
+            >
               Create New Link
             </h2>
             <p className="text-sm text-gray-400 mt-1">Shorten and customize your URL</p>
           </div>
           <button
+            type="button"
             onClick={onClose}
+            aria-label="Close modal"
             className="p-2 text-gray-400 hover:text-white bg-gray-800/50 hover:bg-gray-800 rounded-full transition-colors"
           >
-            <X size={20} />
+            <X size={20} aria-hidden="true" />
           </button>
         </div>
 
@@ -697,6 +769,83 @@ const CreateLinkModal = ({ isOpen, onClose, onSuccess }) => {
                     size={18}
                   />
                 </div>
+              </div>
+
+              {/* Optional Collapsible UTM Builder */}
+              <div className="rounded-xl border border-gray-800 bg-gray-800/20 overflow-hidden">
+                <div className="flex items-center justify-between px-4 py-3">
+                  <button
+                    type="button"
+                    onClick={() => setShowUtmBuilder((prev) => !prev)}
+                    aria-expanded={showUtmBuilder}
+                    aria-controls="create-link-utm-builder"
+                    className="flex items-center gap-2 text-sm font-medium text-gray-300 hover:text-white transition-colors flex-1 text-left"
+                  >
+                    <Tag size={15} className="text-violet-400 shrink-0" />
+                    <span>UTM Builder</span>
+                    {activeUtmCount > 0 ? (
+                      <span className="px-2 py-0.5 text-[11px] font-semibold rounded-full bg-violet-500/20 text-violet-300 border border-violet-500/30">
+                        {activeUtmCount} active
+                      </span>
+                    ) : (
+                      <span className="text-xs text-gray-500 font-normal">(optional)</span>
+                    )}
+                    <span className="ml-auto text-gray-400">
+                      {showUtmBuilder ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+                    </span>
+                  </button>
+                  {activeUtmCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setUtmParams(EMPTY_UTM_PARAMS)}
+                      className="ml-3 text-xs text-gray-400 hover:text-red-400 transition-colors shrink-0"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+
+                {showUtmBuilder && (
+                  <div
+                    id="create-link-utm-builder"
+                    className="px-4 pb-4 pt-2 border-t border-gray-800/80 space-y-3"
+                  >
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      {UTM_FIELDS.map(({ key, label, placeholder, fullWidth }) => (
+                        <div key={key} className={fullWidth ? 'sm:col-span-2' : ''}>
+                          <label
+                            htmlFor={`create-link-${key}`}
+                            className="block text-xs font-medium text-gray-400 mb-1"
+                          >
+                            {label}{' '}
+                            <span className="text-gray-600 font-mono font-normal">({key})</span>
+                          </label>
+                          <input
+                            id={`create-link-${key}`}
+                            type="text"
+                            value={utmParams[key]}
+                            onChange={(e) =>
+                              setUtmParams((prev) => ({ ...prev, [key]: e.target.value }))
+                            }
+                            placeholder={placeholder}
+                            className="w-full bg-white/5 border border-white/10 rounded-lg px-3 py-2 text-sm text-white placeholder-gray-500 focus:bg-white/10 focus:border-violet-500/50 focus:ring-2 focus:ring-violet-500/20 focus:outline-none transition-all"
+                          />
+                        </div>
+                      ))}
+                    </div>
+
+                    {utmPreviewUrl && (
+                      <div className="p-2.5 rounded-lg bg-violet-500/10 border border-violet-500/20">
+                        <p className="text-[11px] font-medium text-violet-300 mb-1">
+                          Final URL with UTM parameters
+                        </p>
+                        <p className="text-xs font-mono text-gray-300 break-all line-clamp-2">
+                          {utmPreviewUrl}
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
 
               {/* Custom Alias */}
@@ -1031,12 +1180,14 @@ const CreateLinkModal = ({ isOpen, onClose, onSuccess }) => {
         {/* Footer */}
         <div className="p-6 border-t border-gray-800 shrink-0 flex items-center justify-end gap-3 bg-gray-900/95 rounded-b-2xl">
           <button
+            type="button"
             onClick={onClose}
             className="px-5 py-2.5 text-gray-300 hover:text-white font-medium hover:bg-gray-800 rounded-xl transition-colors"
           >
             Cancel
           </button>
           <button
+            type="button"
             onClick={validateAndSubmit}
             disabled={isCreating || !isValidUrl(url)}
             className="px-6 py-2.5 bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 text-white font-medium rounded-xl shadow-lg hover:shadow-violet-500/25 disabled:opacity-50 disabled:cursor-not-allowed transition-all transform active:scale-95 flex items-center gap-2"
@@ -1055,8 +1206,7 @@ const CreateLinkModal = ({ isOpen, onClose, onSuccess }) => {
           </button>
         </div>
       </div>
-    </div>,
-    document.body
+    </AppDialog>
   );
 };
 

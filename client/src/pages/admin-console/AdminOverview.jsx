@@ -15,6 +15,7 @@ import { formatDate } from '../../utils/dateUtils';
 import { Link } from 'react-router';
 
 import { useAuth } from '../../context/AuthContext';
+import { AdminOverviewSkeleton } from '../../components/ui/Skeletons';
 
 const AdminOverview = () => {
   const { isAuthChecking } = useAuth();
@@ -27,28 +28,36 @@ const AdminOverview = () => {
     // Wait for auth check to complete (ensure token is ready)
     if (isAuthChecking) return;
 
+    const controller = new AbortController();
+
     const fetchData = async () => {
       try {
         const [statsRes, usersRes, healthRes] = await Promise.all([
-          api.get('/admin/stats'),
-          api.get('/admin/users'),
-          api.get('/health')
+          api.get('/admin/stats', { signal: controller.signal }),
+          api.get('/admin/users', { signal: controller.signal }),
+          api.get('/health', { signal: controller.signal })
         ]);
         
         setStats(statsRes.data);
         // Handle both paginated { users: [...] } and legacy array response
         const usersData = usersRes.data.users || usersRes.data;
-        const sortedUsers = usersData.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+        const sortedUsers = usersData.toSorted((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
         setRecentUsers(sortedUsers.slice(0, 5));
         setHealth(healthRes.data);
       } catch (error) {
+        if (error.name === 'CanceledError' || error.code === 'ERR_CANCELED' || controller.signal.aborted) {
+          return;
+        }
         console.error('Failed to load overview data', error);
       } finally {
-        setLoading(false);
+        if (!controller.signal.aborted) {
+          setLoading(false);
+        }
       }
     };
 
     fetchData();
+    return () => controller.abort();
   }, [isAuthChecking]);
 
   // Helper to format uptime in seconds to readable format
@@ -64,11 +73,7 @@ const AdminOverview = () => {
   };
 
   if (loading) {
-    return (
-      <div className="flex items-center justify-center min-h-[400px]">
-        <div className="animate-spin rounded-full h-8 w-8 border-t-2 border-b-2 border-blue-500"></div>
-      </div>
-    );
+    return <AdminOverviewSkeleton />;
   }
 
   const getSystemStatus = () => {

@@ -133,8 +133,8 @@ const DevCommandCenter = () => {
     { id: 'qr-code', label: 'Copy Page URL (QR)', icon: Share2, action: () => { resilientCopy(window.location.href, { showToast: true, toastMessage: 'URL copied! Use any QR generator.' }); }, category: '⚡ Actions', keywords: 'qrcode scan share' },
     
     // Navigation
-    { id: 'admin-console', label: 'Admin Console', icon: Shield, action: () => navigate('/admin-console'), category: '🧭 Navigate', keywords: 'admin panel' },
-    { id: 'legacy-admin', label: 'Legacy Admin', icon: Terminal, action: () => navigate('/admin'), category: '🧭 Navigate', keywords: 'old admin' },
+    { id: 'admin-console', label: 'Admin Console', icon: Shield, action: () => navigate('/admin-console/overview'), category: '🧭 Navigate', keywords: 'admin panel' },
+    { id: 'admin-auth-gate', label: 'Admin Auth / Biometric Gate', icon: Terminal, action: () => navigate('/admin'), category: '🧭 Navigate', keywords: 'admin biometric login' },
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, action: () => navigate('/dashboard'), category: '🧭 Navigate', keywords: 'home' },
     { id: 'settings', label: 'Settings', icon: Settings, action: () => navigate('/dashboard/settings'), category: '🧭 Navigate', keywords: 'config' },
     { id: 'sessions', label: 'Sessions', icon: Users, action: () => navigate('/dashboard/settings'), category: '🧭 Navigate', keywords: 'devices' },

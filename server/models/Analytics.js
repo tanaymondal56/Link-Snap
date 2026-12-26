@@ -37,6 +37,17 @@ const analyticsSchema = new mongoose.Schema({
         enum: ['ios', 'android', 'mobile', 'tablet', 'desktop', 'mobile_fallback', 'fallback', 'time_redirect', 'edge_cached', 'bulk_import', null],
         default: null,
     },
+    // Sanitized referrer hostname (or 'direct') — never stores query strings/tokens
+    referrer: {
+        type: String,
+        default: null,
+        maxlength: 120,
+    },
+    // Whether the visitor matched bot detection heuristics
+    isBot: {
+        type: Boolean,
+        default: false,
+    },
 });
 
 // Index for faster aggregation by URL and Date

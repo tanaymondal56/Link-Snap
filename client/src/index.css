@@ -350,10 +350,10 @@
 }
 
 /* Mobile GPU/battery: cheaper orbs (smaller blur cost, fewer layers) */
-@media (max-width: 768px) {
+@media (max-width: 767px) {
   .mesh-orb {
-    filter: blur(56px);
-    opacity: 0.3;
+    filter: blur(32px);
+    opacity: 0.25;
     animation-duration: 30s; /* slower = fewer paints, same vibe */
   }
   .orb-3 {
@@ -551,6 +551,13 @@ body {
   --dur-slow: 600ms;
 
   interpolate-size: allow-keywords; /* height:auto animations (Baseline 2026) */
+}
+
+/* Pause CSS animations while tab is hidden (toggled by App.jsx visibilitychange) */
+body.page-idle *,
+body.page-idle ::before,
+body.page-idle ::after {
+  animation-play-state: paused !important;
 }
 
 /* Global reduced-motion kill switch — covers ALL real app motion */
@@ -762,25 +769,52 @@ body[data-modal-open='true'] [data-modal-content] * {
 }
 
 /* ─── Native <dialog> styling (top-layer modals) ─────────────────────────── */
-/* ─── Native <dialog> styling (top-layer modals) ─────────────────────────── */
-.app-dialog {
-  /* Explicit centering — Tailwind v4 preflight zeroes margins, which defeats
-     the UA stylesheet's margin:auto dialog centering (pinned top-left bug). */
-  position: fixed;
-  inset: 0;
-  margin: auto;
-  width: fit-content;
-  height: fit-content;
+dialog:modal {
+  overscroll-behavior: contain;
+}
 
-  /* Decorative glows (-inset-0.5) must not create dialog scrollbars */
-  overflow: visible;
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
 
-  border: none;
-  padding: 0;
-  background: transparent;
-  max-width: none;
-  max-height: none;
-  color: inherit;
+@layer components {
+  .app-dialog {
+    /* Explicit centering — Tailwind v4 preflight zeroes margins, which defeats
+       the UA stylesheet's margin:auto dialog centering (pinned top-left bug). */
+    position: fixed;
+    inset: 0;
+    margin: auto;
+    width: fit-content;
+    height: fit-content;
+
+    /* Decorative glows (-inset-0.5) must not create dialog scrollbars */
+    overflow: visible;
+
+    border: none;
+    padding: 0;
+    background: transparent;
+    max-width: none;
+    max-height: none;
+    color: inherit;
+  }
+
+  /* Reset UA [popover] defaults so toast container keeps utility positioning */
+  .toast-popover[popover] {
+    inset: unset;
+    margin: 0;
+    padding: 0;
+    border: none;
+    background: transparent;
+    color: inherit;
+    width: auto;
+    height: auto;
+    overflow: visible;
+  }
+}
+
+.toast-popover[popover]:not(:popover-open) {
+  display: none;
 }
 
 /* Enter animations via KEYFRAMES (not @starting-style): build-time CSS

@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import express from 'express';
-import { getUrlAnalytics } from '../controllers/analyticsController.js';
+import { getUrlAnalytics, exportUrlAnalyticsCsv } from '../controllers/analyticsController.js';
 import { trackEdgeClick, trackBulkClicks } from '../controllers/edgeAnalyticsController.js';
 import { protect } from '../middleware/authMiddleware.js';
 import logger from '../utils/logger.js';
@@ -57,6 +57,9 @@ router.post('/track-bulk', internalOnly, trackBulkClicks);
 // ══════════════════════════════════════════════════════════════════════════════
 // USER ANALYTICS - Protected routes for dashboard
 // ══════════════════════════════════════════════════════════════════════════════
+
+// Protected route to export analytics as downloadable CSV (mounted before /:shortId for clear precedence)
+router.get('/:shortId/export', protect, exportUrlAnalyticsCsv);
 
 // Protected route to get analytics for a specific URL
 router.get('/:shortId', protect, getUrlAnalytics);

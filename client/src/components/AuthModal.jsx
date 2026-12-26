@@ -166,12 +166,12 @@ const AuthModal = ({ isOpen, onClose, defaultTab = 'login', onSuccess }) => {
 
       // Check if admin and redirect to admin panel on first login
       // Only redirect if not already choosing a specific destination
-      if (result.user?.role === 'admin') {
+      if (result.user?.role === 'admin' || result.user?.role === 'master_admin') {
         // Check if admin has visited admin panel before (stored in localStorage)
         const hasVisitedAdmin = localStorage.getItem('adminVisited');
         if (!hasVisitedAdmin) {
           localStorage.setItem('adminVisited', 'true');
-          navigate('/admin');
+          navigate('/admin-console/overview');
         } else {
           navigate('/dashboard');
         }

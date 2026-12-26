@@ -8,10 +8,43 @@ import { hasTrustedDeviceMarker } from '../utils/deviceAuth';
 import OfflineIndicator from '../components/OfflineIndicator';
 import LazyPullToRefresh from '../components/LazyPullToRefresh';
 
+const IP_WHITELIST_CACHE_KEY = 'ls_ip_whitelisted';
+const IP_WHITELIST_TTL_MS = 15 * 60 * 1000; // 15 minutes
+
+const readCachedIpWhitelist = () => {
+  try {
+    const raw = sessionStorage.getItem(IP_WHITELIST_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (
+      typeof parsed?.value === 'boolean' &&
+      typeof parsed?.expiresAt === 'number' &&
+      Date.now() < parsed.expiresAt
+    ) {
+      return parsed.value;
+    }
+    sessionStorage.removeItem(IP_WHITELIST_CACHE_KEY);
+  } catch {
+    // Ignore storage errors (private browsing / restricted storage)
+  }
+  return null;
+};
+
+const writeCachedIpWhitelist = (value) => {
+  try {
+    sessionStorage.setItem(
+      IP_WHITELIST_CACHE_KEY,
+      JSON.stringify({ value: Boolean(value), expiresAt: Date.now() + IP_WHITELIST_TTL_MS })
+    );
+  } catch {
+    // Ignore storage errors
+  }
+};
+
 const PublicLayout = () => {
   const { user, loading, logout, openAuthModal, isAdmin } = useAuth();
   const appVersion = useAppVersion();
-  const [isWhitelistedIP, setIsWhitelistedIP] = useState(false);
+  const [isWhitelistedIP, setIsWhitelistedIP] = useState(() => readCachedIpWhitelist() === true);
   const [showNewBadge, setShowNewBadge] = useState(() => hasUnseenChangelog(appVersion));
 
   // Re-check changelog status when the live API version updates
@@ -24,7 +57,14 @@ const PublicLayout = () => {
     // Skip check if user is logged in - they'll see admin link via isAdmin
     if (user) return;
 
-    let isMounted = true;
+    // Serve cached UI-only hint when valid (backend always enforces actual access)
+    const cached = readCachedIpWhitelist();
+    if (cached !== null) {
+      setIsWhitelistedIP(cached);
+      return;
+    }
+
+    const controller = new AbortController();
 
     // Check the HTTP status for whitelisted but not authenticated
     const checkWithStatus = async () => {
@@ -35,45 +75,46 @@ const PublicLayout = () => {
         const response = await fetch(`${baseUrl}/admin/ip-check`, {
           method: 'HEAD', // Use HEAD to minimize response size
           credentials: 'include',
+          signal: controller.signal,
         });
 
-        if (!isMounted) return;
+        if (controller.signal.aborted) return;
 
         // 200 = IP is whitelisted
         // 404 = endpoint not found (fallback to old method)
         // Other = IP not whitelisted
         if (response.ok) {
           setIsWhitelistedIP(true);
+          writeCachedIpWhitelist(true);
         } else if (response.status === 404) {
           // Fallback: try old endpoint but suppress 401 logging
           const fallbackResponse = await fetch(`${baseUrl}/admin/stats`, {
             method: 'GET',
             credentials: 'include',
+            signal: controller.signal,
           });
-          if (!isMounted) return;
+          if (controller.signal.aborted) return;
           // 200, 401, 403 all mean IP is allowed to see the route
-          if (
+          const allowed =
             fallbackResponse.ok ||
             fallbackResponse.status === 401 ||
-            fallbackResponse.status === 403
-          ) {
-            setIsWhitelistedIP(true);
-          } else {
-            setIsWhitelistedIP(false);
-          }
+            fallbackResponse.status === 403;
+          setIsWhitelistedIP(allowed);
+          writeCachedIpWhitelist(allowed);
         } else {
           setIsWhitelistedIP(false);
+          writeCachedIpWhitelist(false);
         }
       } catch {
-        // Network error - silently fail
-        if (isMounted) setIsWhitelistedIP(false);
+        // Network error / abort - silently fail without caching transient outage
+        if (!controller.signal.aborted) setIsWhitelistedIP(false);
       }
     };
 
     checkWithStatus();
 
     return () => {
-      isMounted = false;
+      controller.abort();
     };
   }, [user]);
 
@@ -144,7 +185,7 @@ const PublicLayout = () => {
                 <>
                   {isAdmin && (
                     <Link
-                      to="/admin"
+                      to="/admin-console/overview"
                       className="flex items-center gap-1.5 sm:gap-2 text-amber-400 hover:text-amber-300 px-2 sm:px-3 py-2 rounded-lg text-sm font-medium transition-colors"
                     >
                       <Shield className="w-4 h-4" />

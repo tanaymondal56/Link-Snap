@@ -6,6 +6,7 @@ import {
     getSystemStats,
     getAllUsers,
     deleteUser,
+    forceLogoutUser,
     updateUserStatus,
     updateUserRole,
     getSettings,
@@ -78,6 +79,7 @@ router.get('/system-environment', getSystemEnvironment);
 router.get('/users', getAllUsers);
 router.post('/users', createUser);
 router.delete('/users/:userId', deleteUser);
+router.post('/users/:userId/force-logout', forceLogoutUser);
 router.patch('/users/:userId/status', updateUserStatus);
 router.patch('/users/:userId/role', updateUserRole);
 router.get('/users/:userId/ban-history', getUserBanHistory);

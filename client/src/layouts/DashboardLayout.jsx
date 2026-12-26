@@ -148,7 +148,7 @@ const DashboardLayout = () => {
 
   // Add admin panel link for admin users
   if (isAdmin) {
-    navigation.push({ name: 'Admin Panel', href: '/admin', icon: Shield, isAdmin: true });
+    navigation.push({ name: 'Admin Panel', href: '/admin-console/overview', icon: Shield, isAdmin: true });
   }
 
   return (

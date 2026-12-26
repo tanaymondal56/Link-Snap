@@ -19,6 +19,48 @@ import { invalidateSubscriptionCache } from '../services/cacheService.js';
 import { redisDel } from '../config/redis.js';
 
 /**
+ * Map a LemonSqueezy variant ID to Link-Snap tier and billing cycle.
+ * Explicitly guards against unset/undefined environment variables so
+ * `undefined === undefined` can never falsely grant a paid tier.
+ *
+ * @param {string|number|null|undefined} rawVariantId
+ * @param {Record<string, string|undefined>} [env=process.env]
+ * @returns {{ tier: 'free'|'pro'|'business', cycle: 'monthly'|'yearly'|'one_time' }}
+ */
+export const resolveLemonSqueezyVariant = (rawVariantId, env = process.env) => {
+  if (rawVariantId === null || rawVariantId === undefined) {
+    return { tier: 'free', cycle: 'monthly' };
+  }
+  const variantId = String(rawVariantId).trim();
+  if (!variantId) {
+    return { tier: 'free', cycle: 'monthly' };
+  }
+
+  const matchesEnv = (envVal) => typeof envVal === 'string' && envVal.trim().length > 0 && variantId === envVal.trim();
+
+  if (matchesEnv(env.LEMONSQUEEZY_PRO_MONTHLY_VARIANT_ID)) {
+    return { tier: 'pro', cycle: 'monthly' };
+  }
+  if (matchesEnv(env.LEMONSQUEEZY_PRO_YEARLY_VARIANT_ID)) {
+    return { tier: 'pro', cycle: 'yearly' };
+  }
+  if (matchesEnv(env.LEMONSQUEEZY_PRO_ONETIME_VARIANT_ID)) {
+    return { tier: 'pro', cycle: 'one_time' };
+  }
+  if (matchesEnv(env.LEMONSQUEEZY_BUSINESS_MONTHLY_VARIANT_ID)) {
+    return { tier: 'business', cycle: 'monthly' };
+  }
+  if (matchesEnv(env.LEMONSQUEEZY_BUSINESS_YEARLY_VARIANT_ID)) {
+    return { tier: 'business', cycle: 'yearly' };
+  }
+  if (matchesEnv(env.LEMONSQUEEZY_BUSINESS_ONETIME_VARIANT_ID)) {
+    return { tier: 'business', cycle: 'one_time' };
+  }
+
+  return { tier: 'free', cycle: 'monthly' };
+};
+
+/**
  * Process a LemonSqueezy webhook job from the BullMQ queue.
  * Called by the webhookWorker in webhookQueueService.js.
  *
@@ -146,20 +188,8 @@ export const processWebhookJob = async (jobData) => {
     }
     const variantId = attributes.variant_id?.toString();
     
-    // Map Variant ID to Tier (if present)
-    let tier = 'free';
-    let cycle = 'monthly';
-    
-    if (variantId === process.env.LEMONSQUEEZY_PRO_MONTHLY_VARIANT_ID) {
-        tier = 'pro';
-        cycle = 'monthly';
-    } else if (variantId === process.env.LEMONSQUEEZY_PRO_YEARLY_VARIANT_ID) {
-        tier = 'pro';
-        cycle = 'yearly';
-    } else if (variantId === process.env.LEMONSQUEEZY_PRO_ONETIME_VARIANT_ID) {
-        tier = 'pro';
-        cycle = 'one_time';
-    }
+    // Map Variant ID to Tier (Pro + Business, guarded against unset env vars)
+    const { tier, cycle } = resolveLemonSqueezyVariant(variantId);
     
     // Store previous subscription state BEFORE any modifications
     const previousSubscription = {

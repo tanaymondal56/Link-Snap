@@ -2,7 +2,35 @@ import Analytics from '../models/Analytics.js';
 import { UAParser } from 'ua-parser-js';
 import { getUserIP } from '../middleware/strictProxyGate.js';
 import { getRedisClient } from '../config/redis.js';
+import { isBotRequest } from '../utils/botDetector.js';
 import logger from '../utils/logger.js';
+
+/**
+ * Extract and sanitize only the hostname from a Referer header (never query strings/paths/tokens).
+ * Returns 'direct' when missing, invalid, or non-HTTP(S).
+ *
+ * @param {string|undefined|null} rawReferer
+ * @returns {string}
+ */
+export const extractReferrerHost = (rawReferer) => {
+    if (!rawReferer || typeof rawReferer !== 'string') return 'direct';
+    const trimmed = rawReferer.trim();
+    if (!trimmed) return 'direct';
+    try {
+        const parsed = new URL(trimmed);
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+            return 'direct';
+        }
+        const host = parsed.hostname
+            .toLowerCase()
+            .replace(/^www\./, '')
+            .replace(/[^a-z0-9.-]/g, '')
+            .slice(0, 120);
+        return host || 'direct';
+    } catch {
+        return 'direct';
+    }
+};
 
 // Buffer configuration
 const BATCH_SIZE = 100;
@@ -191,6 +219,12 @@ export const trackVisit = async (urlId, req, extras = {}) => {
             }
         }
 
+        const rawReferer = typeof req.get === 'function'
+            ? req.get('referer')
+            : (req.headers?.referer || req.headers?.referrer);
+        const referrer = extractReferrerHost(rawReferer);
+        const isBot = typeof extras.isBot === 'boolean' ? extras.isBot : isBotRequest(req);
+
         const analyticsData = {
             urlId,
             ip,
@@ -201,6 +235,8 @@ export const trackVisit = async (urlId, req, extras = {}) => {
             country: resolvedCountry,
             city: cfCity || 'Unknown',
             deviceMatchType: extras.deviceMatchType || null,
+            referrer,
+            isBot,
         };
 
         const redis = getRedisClient();

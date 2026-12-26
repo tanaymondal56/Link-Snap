@@ -1,5 +1,4 @@
 import { useState } from 'react';
-import { createPortal } from 'react-dom';
 import {
   Check,
   ExternalLink,
@@ -15,22 +14,17 @@ import { QRCodeSVG } from 'qrcode.react';
 import copyToClipboard from '../utils/clipboard';
 import { useShare } from '../hooks/useShare';
 import { getShortUrl, getDisplayShortUrl } from '../utils/urlHelper';
-import { useScrollLock } from '../hooks/useScrollLock';
 import { useQrWorker } from '../hooks/useQrWorker';
 import { exportQrCode } from '../utils/qrExport';
+import AppDialog from './ui/AppDialog';
 
 const LinkSuccessModal = ({ isOpen, onClose, linkData }) => {
   const [copiedId, setCopiedId] = useState(null);
   const { share } = useShare();
-
-  // Scroll Lock
-  useScrollLock(isOpen);
   const { exportToPng } = useQrWorker();
 
-  if (!isOpen || !linkData) return null;
-
-  const randomUrl = getShortUrl(linkData.shortId);
-  const customUrl = linkData.customAlias ? getShortUrl(linkData.customAlias) : null;
+  const randomUrl = linkData ? getShortUrl(linkData.shortId) : '';
+  const customUrl = linkData?.customAlias ? getShortUrl(linkData.customAlias) : null;
 
   const handleCopy = async (url, id) => {
     const success = await copyToClipboard(url, {
@@ -43,44 +37,48 @@ const LinkSuccessModal = ({ isOpen, onClose, linkData }) => {
     }
   };
 
+  return (
+    <AppDialog
+      isOpen={Boolean(isOpen && linkData)}
+      onClose={onClose}
+      titleId="link-success-modal-title"
+      maxWidthClass="max-w-md"
+    >
+      {linkData && (
+        <div
+          data-modal-content
+          className="relative w-full bg-gray-900 border border-gray-800 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[90dvh] overscroll-contain"
+        >
+          {/* Success Header with Confetti Effect */}
+          <div className="relative overflow-hidden bg-gradient-to-br from-emerald-500/20 via-green-500/10 to-transparent p-6 pb-4 border-b border-gray-800 shrink-0">
+            {/* Background Sparkle Effect */}
+            <div className="absolute inset-0 opacity-30">
+              <div className="absolute top-2 left-4 text-yellow-400 animate-pulse">
+                <Sparkles size={12} />
+              </div>
+              <div className="absolute top-8 right-8 text-emerald-400 animate-pulse delay-100">
+                <Sparkles size={10} />
+              </div>
+              <div className="absolute bottom-4 left-12 text-green-400 animate-pulse delay-200">
+                <Sparkles size={8} />
+              </div>
+              <div className="absolute top-4 right-16 text-lime-400 animate-pulse delay-300">
+                <Sparkles size={10} />
+              </div>
+            </div>
 
-
-  return createPortal(
-    <div className="fixed inset-0 z-[1000] flex items-center justify-center p-4 backdrop-blur-sm bg-gray-900/80">
-      {/* Modal */}
-      <div
-        data-modal-content
-        className="relative w-full max-w-md bg-gray-900 border border-gray-800 rounded-2xl shadow-2xl animate-modal-in overflow-hidden flex flex-col max-h-[90dvh] overscroll-contain"
-        onClick={(e) => e.stopPropagation()}
-      >
-        {/* Success Header with Confetti Effect */}
-        <div className="relative overflow-hidden bg-gradient-to-br from-emerald-500/20 via-green-500/10 to-transparent p-6 pb-4 border-b border-gray-800 shrink-0">
-          {/* Background Sparkle Effect */}
-          <div className="absolute inset-0 opacity-30">
-            <div className="absolute top-2 left-4 text-yellow-400 animate-pulse">
-              <Sparkles size={12} />
-            </div>
-            <div className="absolute top-8 right-8 text-emerald-400 animate-pulse delay-100">
-              <Sparkles size={10} />
-            </div>
-            <div className="absolute bottom-4 left-12 text-green-400 animate-pulse delay-200">
-              <Sparkles size={8} />
-            </div>
-            <div className="absolute top-4 right-16 text-lime-400 animate-pulse delay-300">
-              <Sparkles size={10} />
+            <div className="relative flex items-center gap-3">
+              <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-emerald-500 to-green-600 flex items-center justify-center shadow-lg shadow-emerald-500/20">
+                <PartyPopper size={24} className="text-white" />
+              </div>
+              <div>
+                <h2 id="link-success-modal-title" className="text-xl font-bold text-white">
+                  Link Created!
+                </h2>
+                <p className="text-sm text-emerald-300/80">Your short link is ready to share</p>
+              </div>
             </div>
           </div>
-
-          <div className="relative flex items-center gap-3">
-            <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-emerald-500 to-green-600 flex items-center justify-center shadow-lg shadow-emerald-500/20">
-              <PartyPopper size={24} className="text-white" />
-            </div>
-            <div>
-              <h2 className="text-xl font-bold text-white">Link Created!</h2>
-              <p className="text-sm text-emerald-300/80">Your short link is ready to share</p>
-            </div>
-          </div>
-        </div>
 
         {/* Content */}
         <div className="p-6 space-y-5 overflow-y-auto custom-scrollbar">
@@ -205,15 +203,16 @@ const LinkSuccessModal = ({ isOpen, onClose, linkData }) => {
         {/* Footer */}
         <div className="p-5 pt-0 flex justify-end">
           <button
+            type="button"
             onClick={onClose}
             className="px-6 py-2.5 bg-gradient-to-r from-emerald-600 to-green-600 hover:from-emerald-500 hover:to-green-500 text-white rounded-xl transition-all font-medium shadow-lg shadow-emerald-500/20 hover:shadow-emerald-500/30"
           >
             Done
           </button>
         </div>
-      </div>
-    </div>,
-    document.body
+        </div>
+      )}
+    </AppDialog>
   );
 };
 

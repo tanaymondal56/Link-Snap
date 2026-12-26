@@ -88,6 +88,7 @@ const SOCIAL_FIELDS = [
 ];
 
 import { getEffectiveTier } from '../../utils/subscriptionUtils';
+import { BioSettingsSkeleton } from '../../components/ui/Skeletons';
 
 export default function BioSettings() {
   const { user, refreshUser } = useAuth();
@@ -100,6 +101,7 @@ export default function BioSettings() {
   const [copied, setCopied] = useState(false);
   const [hasChanges, setHasChanges] = useState(false);
   const initialDataRef = useRef(null);
+  const fetchAbortRef = useRef(null);
 
   // Form state
   const [isEnabled, setIsEnabled] = useState(true);
@@ -151,10 +153,14 @@ export default function BioSettings() {
       return;
     }
 
+    fetchAbortRef.current?.abort();
+    const controller = new AbortController();
+    fetchAbortRef.current = controller;
+
     try {
       setLoading(true);
       setFetchError(false);
-      const { data } = await api.get('/bio/me');
+      const { data } = await api.get('/bio/me', { signal: controller.signal });
 
       const initialEnabled = data.bioPage?.isEnabled ?? true;
       const initialDisplayName = data.bioPage?.displayName || '';
@@ -181,16 +187,24 @@ export default function BioSettings() {
         pinnedLinks: initialPinned,
       };
       setHasChanges(false);
-    } catch {
+    } catch (err) {
+      if (err.name === 'CanceledError' || err.code === 'ERR_CANCELED' || controller.signal.aborted) {
+        return;
+      }
       setFetchError(true);
       showToast.error('Failed to load settings');
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) {
+        setLoading(false);
+      }
     }
   }, [isLocked]);
 
   useEffect(() => {
     fetchSettings();
+    return () => {
+      fetchAbortRef.current?.abort();
+    };
   }, [fetchSettings]);
 
   const handleSave = async () => {
@@ -285,17 +299,7 @@ export default function BioSettings() {
   };
 
   if (loading) {
-    return (
-      <div className="space-y-6 animate-pulse">
-        <div className="h-10 bg-white/5 rounded-xl w-1/3" />
-        <div className="h-24 bg-white/5 rounded-2xl" />
-        <div className="grid grid-cols-2 gap-6">
-          <div className="h-48 bg-white/5 rounded-2xl" />
-          <div className="h-48 bg-white/5 rounded-2xl" />
-        </div>
-        <div className="h-32 bg-white/5 rounded-2xl" />
-      </div>
-    );
+    return <BioSettingsSkeleton />;
   }
 
   if (fetchError && !isLocked) {

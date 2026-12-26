@@ -149,6 +149,11 @@ const settingsSchema = new mongoose.Schema({
         type: Boolean,
         default: true, // Auto-check new links immediately
     },
+    // Cloudflare Turnstile for Anonymous Link Shortening (disabled by default)
+    turnstileAnonEnabled: {
+        type: Boolean,
+        default: false,
+    },
 }, { timestamps: true });
 
 // Pre-save hook to encrypt password and set emailConfigured

@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef, lazy, Suspense } from 'react';
-import { Link } from 'react-router';
+import { Link, useLocation, useNavigate } from 'react-router';
 import {
   Link as LinkIcon,
   BarChart2,
@@ -26,10 +26,14 @@ import { useAuth } from '../context/AuthContext';
 import BadgeTooltip from '../components/ui/BadgeTooltip';
 import { getTierConfig } from '../config/subscriptionTiers';
 import { getEffectiveTier } from '../utils/subscriptionUtils';
+import { OverviewSkeleton } from '../components/ui/Skeletons';
 
 const OverviewPage = () => {
   const { user, isAuthChecking } = useAuth();
-  const hasFetched = useRef(false);
+  const userId = user?._id || user?.id;
+  const location = useLocation();
+  const navigate = useNavigate();
+  const abortControllerRef = useRef(null);
   const [stats, setStats] = useState({
     totalLinks: 0,
     totalClicks: 0,
@@ -42,9 +46,53 @@ const OverviewPage = () => {
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
   const [createdLink, setCreatedLink] = useState(null);
 
+  // Support CommandPalette "Create Short Link" navigation trigger
+  useEffect(() => {
+    if (location.state?.openCreateLink) {
+      setIsCreateModalOpen(true);
+      navigate(location.pathname, { replace: true, state: null });
+    }
+  }, [location.state, location.pathname, navigate]);
+
   const fetchOverviewData = useCallback(async () => {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+    }
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
     try {
-      const { data } = await api.get('/url/my-links', { params: { limit: 50 } });
+      // Prefer dedicated server-side $facet overview-stats endpoint, with graceful fallback
+      try {
+        const { data } = await api.get('/url/overview-stats', {
+          signal: controller.signal,
+        });
+        if (data?.stats) {
+          setStats({
+            totalLinks: data.stats.totalLinks ?? 0,
+            totalClicks: data.stats.totalClicks ?? 0,
+            linksThisMonth: data.stats.linksThisMonth ?? 0,
+            clicksThisMonth: data.stats.clicksThisMonth ?? 0,
+          });
+          setRecentLinks(Array.isArray(data.recentLinks) ? data.recentLinks : []);
+          setTopLinks(Array.isArray(data.topLinks) ? data.topLinks : []);
+          return;
+        }
+      } catch (overviewErr) {
+        if (
+          overviewErr.name === 'CanceledError' ||
+          overviewErr.code === 'ERR_CANCELED' ||
+          controller.signal.aborted
+        ) {
+          return;
+        }
+        // Fallback to /url/my-links?limit=50 if endpoint unavailable
+      }
+
+      const { data } = await api.get('/url/my-links', {
+        params: { limit: 50 },
+        signal: controller.signal,
+      });
       const links = data.urls || [];
 
       // Calculate stats (use server-reported total for accurate totalLinks beyond page limit)
@@ -76,21 +124,29 @@ const OverviewPage = () => {
       const topByClicks = links.toSorted((a, b) => (b.clicks || 0) - (a.clicks || 0));
       setTopLinks(topByClicks.slice(0, 5));
     } catch (error) {
+      if (error.name === 'CanceledError' || error.code === 'ERR_CANCELED' || controller.signal.aborted) {
+        return;
+      }
       console.error(error);
       handleApiError(error, 'Failed to load overview data');
     } finally {
-      setIsLoading(false);
+      if (!controller.signal.aborted) {
+        setIsLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
     // Only fetch data when user is authenticated AND auth check is complete
-    // This prevents race condition where cached user exists but token isn't refreshed yet
-    if (user && !isAuthChecking && !hasFetched.current) {
-      hasFetched.current = true;
+    // Keying on userId prevents redundant fetches on user object reference updates
+    // while keeping React StrictMode abort/remount cycles clean
+    if (userId && !isAuthChecking) {
       fetchOverviewData();
     }
-  }, [user, isAuthChecking, fetchOverviewData]);
+    return () => {
+      abortControllerRef.current?.abort();
+    };
+  }, [userId, isAuthChecking, fetchOverviewData]);
 
   // Reactively refresh overview metrics when links are created, updated, or deleted
   useEffect(() => {
@@ -114,29 +170,7 @@ const OverviewPage = () => {
   };
 
   if (isLoading) {
-    // Layout-matching skeleton (native-app feel) instead of a bare spinner
-    return (
-      <div className="space-y-8" aria-busy="true" aria-live="polite">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="space-y-2">
-            <div className="skeleton h-7 w-56" />
-            <div className="skeleton h-4 w-72" />
-          </div>
-          <div className="skeleton h-12 w-40 rounded-xl" />
-        </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
-          {[0, 1, 2, 3].map((i) => (
-            <div key={i} className="glass-card p-6 space-y-4">
-              <div className="skeleton h-10 w-10 rounded-xl" />
-              <div className="skeleton h-8 w-20" />
-              <div className="skeleton h-3.5 w-28" />
-            </div>
-          ))}
-        </div>
-        <div className="skeleton h-64 rounded-2xl" />
-        <span className="sr-only">Loading dashboard…</span>
-      </div>
-    );
+    return <OverviewSkeleton />;
   }
 
   return (

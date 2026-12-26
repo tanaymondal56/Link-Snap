@@ -4,6 +4,7 @@ import User from '../models/User.js';
 import { z } from 'zod';
 import bcrypt from 'bcryptjs';
 import { invalidateCache, getSubscriptionCache, setSubscriptionCache } from '../services/cacheService.js';
+import { redisGet, redisSet, redisDel } from '../config/redis.js';
 import { isReservedWord } from '../config/reservedWords.js';
 import { isValidUrl } from '../utils/regexUtils.js';
 import { incrementLinkUsage, checkAndIncrementClickUsage } from '../middleware/subscriptionMiddleware.js';
@@ -20,6 +21,7 @@ import { bloomAdd } from '../services/bloomFilterService.js';
 import { queueClickIncrement } from '../services/clickStatsService.js';
 import { getPreviewUnlockToken } from '../utils/urlSecurity.js';
 import { isInternalDomain } from './redirectController.js';
+import { verifyTurnstileToken } from '../utils/turnstile.js';
 
 // Extract domain from URL (safe - no network request)
 const extractDomain = (url) => {
@@ -109,11 +111,55 @@ const createUrlSchema = z.object({
     }).optional(),
 });
 
+// @desc    Get Public URL Shortener Config (Turnstile flag + site key when active)
+// @route   GET /api/url/public-config
+// @access  Public
+const getPublicConfig = async (req, res, next) => {
+    try {
+        res.set('Cache-Control', 'no-store');
+        const settings = await getSettings();
+        const secretKey = process.env.TURNSTILE_SECRET_KEY?.trim() || '';
+        const siteKey = process.env.TURNSTILE_SITE_KEY?.trim() || '';
+        const turnstileAnonEnabled = Boolean(settings?.turnstileAnonEnabled === true && secretKey && siteKey);
+
+        res.json({
+            turnstileAnonEnabled,
+            turnstileSiteKey: turnstileAnonEnabled ? siteKey : '',
+        });
+    } catch (error) {
+        next(error);
+    }
+};
+
 // @desc    Create Short URL
 // @route   POST /api/url/shorten
 // @access  Public/Private
 const createShortUrl = async (req, res, next) => {
     try {
+        // Optional Cloudflare Turnstile verification — ONLY for anonymous users when enabled by admin
+        let prefetchedSettings = null;
+        if (!req.user) {
+            prefetchedSettings = await getSettings();
+            if (prefetchedSettings?.turnstileAnonEnabled === true) {
+                if (!process.env.TURNSTILE_SECRET_KEY?.trim()) {
+                    return res.status(503).json({
+                        message: 'Security verification is temporarily unavailable. Please try again later or sign in.',
+                    });
+                }
+                const turnstileToken = req.body?.turnstileToken;
+                if (typeof turnstileToken !== 'string' || !turnstileToken.trim()) {
+                    return res.status(400).json({
+                        message: 'Please complete the security verification challenge.',
+                    });
+                }
+                const verification = await verifyTurnstileToken(turnstileToken, req.ip);
+                if (!verification.success) {
+                    return res.status(403).json({
+                        message: 'Security verification failed. Please retry the challenge.',
+                    });
+                }
+            }
+        }
         // Normalize URL: Prepend https:// if missing (User Experience)
         if (req.body.originalUrl && typeof req.body.originalUrl === 'string' && !/^https?:\/\//i.test(req.body.originalUrl)) {
             req.body.originalUrl = `https://${req.body.originalUrl}`;
@@ -301,7 +347,7 @@ const createShortUrl = async (req, res, next) => {
         let initialLastCheckedAt = undefined;
 
         try {
-            const settings = await getSettings();
+            const settings = prefetchedSettings || await getSettings();
             if (settings?.safeBrowsingAutoCheck && settings?.safeBrowsingEnabled) {
                 const urlsToCheck = [originalUrl];
                 if (deviceRedirectsData?.rules) {
@@ -365,6 +411,9 @@ const createShortUrl = async (req, res, next) => {
         // Return without passwordHash (already excluded by select: false)
         // Increment usage for both Anonymous and Registered users (Fire-and-forget)
         incrementLinkUsage(req).catch(err => console.error('[Usage Tracking Error]', err));
+        if (userId) {
+            redisDel(`ls:overview:${userId}`).catch(() => {});
+        }
 
         // Send aggregated notification to admins
         if (userId) {
@@ -402,6 +451,94 @@ const createShortUrl = async (req, res, next) => {
 
         // Return without passwordHash (already excluded by select: false)
         res.status(201).json(newUrl);
+    } catch (error) {
+        next(error);
+    }
+};
+
+// @desc    Get Dashboard Overview Stats (single $facet aggregation + 60s Redis cache)
+// @route   GET /api/url/overview-stats
+// @access  Private
+const getOverviewStats = async (req, res, next) => {
+    try {
+        const userId = req.user._id;
+        const cacheKey = `ls:overview:${userId}`;
+
+        const cached = await redisGet(cacheKey).catch(() => null);
+        if (cached) {
+            return res.json(cached);
+        }
+
+        const ownerObjectId = new mongoose.Types.ObjectId(userId);
+        const now = new Date();
+        const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
+
+        const linkProjection = {
+            _id: 1,
+            shortId: 1,
+            customAlias: 1,
+            originalUrl: 1,
+            title: 1,
+            clicks: 1,
+            isActive: 1,
+            createdAt: 1,
+            expiresAt: 1,
+            safetyStatus: 1,
+        };
+
+        const [facetResult] = await Url.aggregate([
+            { $match: { createdBy: ownerObjectId } },
+            {
+                $facet: {
+                    summary: [
+                        {
+                            $group: {
+                                _id: null,
+                                totalLinks: { $sum: 1 },
+                                totalClicks: { $sum: { $ifNull: ['$clicks', 0] } },
+                                linksThisMonth: {
+                                    $sum: { $cond: [{ $gte: ['$createdAt', startOfMonth] }, 1, 0] }
+                                },
+                                clicksThisMonth: {
+                                    $sum: {
+                                        $cond: [
+                                            { $gte: ['$createdAt', startOfMonth] },
+                                            { $ifNull: ['$clicks', 0] },
+                                            0
+                                        ]
+                                    }
+                                }
+                            }
+                        }
+                    ],
+                    recentLinks: [
+                        { $sort: { createdAt: -1 } },
+                        { $limit: 5 },
+                        { $project: linkProjection }
+                    ],
+                    topLinks: [
+                        { $sort: { clicks: -1, createdAt: -1 } },
+                        { $limit: 5 },
+                        { $project: linkProjection }
+                    ]
+                }
+            }
+        ]);
+
+        const summary = facetResult?.summary?.[0] || {};
+        const payload = {
+            stats: {
+                totalLinks: summary.totalLinks || 0,
+                totalClicks: summary.totalClicks || 0,
+                linksThisMonth: summary.linksThisMonth || 0,
+                clicksThisMonth: summary.clicksThisMonth || 0,
+            },
+            recentLinks: facetResult?.recentLinks || [],
+            topLinks: facetResult?.topLinks || [],
+        };
+
+        await redisSet(cacheKey, 60, payload).catch(() => {});
+        res.json(payload);
     } catch (error) {
         next(error);
     }
@@ -472,8 +609,9 @@ const deleteUrl = async (req, res, next) => {
         if (url.customAlias) {
             await invalidateCache(url.customAlias);
         }
-        // Also clear the analytics cache for this URL
+        // Also clear the analytics and overview caches
         await invalidateAnalyticsCache(url._id);
+        redisDel(`ls:overview:${req.user._id}`).catch(() => {});
 
         await url.deleteOne();
 
@@ -851,8 +989,9 @@ const updateUrl = async (req, res, next) => {
                 { returnDocument: 'after' }
             );
 
-            // Centralized Cache Invalidation: clear cache for both old and new aliases
+            // Centralized Cache Invalidation: clear cache for both old and new aliases + user overview
             await invalidateCache(url.shortId);
+            redisDel(`ls:overview:${req.user._id}`).catch(() => {});
             if (url.customAlias) await invalidateCache(url.customAlias);
             if (updatedUrl && updatedUrl.customAlias && updatedUrl.customAlias !== url.customAlias) {
                 await invalidateCache(updatedUrl.customAlias);
@@ -1065,4 +1204,4 @@ const verifyLinkPassword = async (req, res, next) => {
     }
 };
 
-export { createShortUrl, getMyLinks, deleteUrl, checkAliasAvailability, updateUrl, verifyLinkPassword };
+export { getPublicConfig, createShortUrl, getOverviewStats, getMyLinks, deleteUrl, checkAliasAvailability, updateUrl, verifyLinkPassword, verifyTurnstileToken };

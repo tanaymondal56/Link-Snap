@@ -1,5 +1,4 @@
 import { useState, useEffect, useCallback } from 'react';
-import { createPortal } from 'react-dom';
 import {
   X,
   CreditCard,
@@ -14,7 +13,7 @@ import {
 } from 'lucide-react';
 import showToast from '../../utils/toastUtils';
 import api from '../../api/axios';
-import useScrollLock from '../../hooks/useScrollLock';
+import AppDialog from '../ui/AppDialog';
 
 const ManageSubscriptionModal = ({ isOpen, onClose, user, onUpdate }) => {
   const [loading, setLoading] = useState(false);
@@ -31,9 +30,6 @@ const ManageSubscriptionModal = ({ isOpen, onClose, user, onUpdate }) => {
   const [deleteConfirmText, setDeleteConfirmText] = useState('');
   const [deleteReason, setDeleteReason] = useState('');
   const [deleting, setDeleting] = useState(false);
-
-  // Lock background scroll
-  useScrollLock(isOpen);
 
   // Reset form when user changes
   useEffect(() => {
@@ -53,21 +49,10 @@ const ManageSubscriptionModal = ({ isOpen, onClose, user, onUpdate }) => {
   }, [isOpen, user]);
 
   const handleClose = useCallback(() => {
-    onClose();
-  }, [onClose]);
-
-  // Escape key to close
-  useEffect(() => {
-    const handleEsc = (e) => {
-      if (e.key === 'Escape' && isOpen) {
-        handleClose();
-      }
-    };
-    window.addEventListener('keydown', handleEsc);
-    return () => window.removeEventListener('keydown', handleEsc);
-  }, [isOpen, handleClose]);
-
-  if (!isOpen || !user) return null;
+    if (!loading && !deleting) {
+      onClose();
+    }
+  }, [onClose, loading, deleting]);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -98,7 +83,7 @@ const ManageSubscriptionModal = ({ isOpen, onClose, user, onUpdate }) => {
 
       showToast.success('Subscription updated successfully');
       if (onUpdate) onUpdate(data.user); // Pass back updated user
-      handleClose();
+      onClose();
     } catch (error) {
       showToast.error(error.response?.data?.message || 'Failed to update subscription');
     } finally {
@@ -125,7 +110,7 @@ const ManageSubscriptionModal = ({ isOpen, onClose, user, onUpdate }) => {
       });
       showToast.success('Subscription permanently deleted and logged for audit');
       if (onUpdate) onUpdate(data.user);
-      handleClose();
+      onClose();
     } catch (error) {
       showToast.error(error.response?.data?.message || 'Failed to delete subscription');
     } finally {
@@ -137,31 +122,31 @@ const ManageSubscriptionModal = ({ isOpen, onClose, user, onUpdate }) => {
     user?.subscription?.subscriptionId ||
     (user?.subscription?.tier && user.subscription.tier !== 'free');
 
-  return createPortal(
-    <div
-      data-modal-content
-      className="fixed inset-0 z-[100] flex items-center justify-center p-4"
-      onTouchStart={(e) => e.stopPropagation()}
-      onTouchMove={(e) => e.stopPropagation()}
+  return (
+    <AppDialog
+      isOpen={Boolean(isOpen && user)}
+      onClose={handleClose}
+      titleId="manage-subscription-modal-title"
+      maxWidthClass="max-w-lg"
+      closeOnBackdrop={!loading && !deleting}
     >
-      <div
-        className="absolute inset-0 bg-black/60 backdrop-blur-sm animate-fade-in"
-        onClick={handleClose}
-      />
-      <div
-        data-modal-content
-        className="relative w-full max-w-lg bg-gray-900 border border-white/10 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[90dvh] animate-scale-in"
-      >
+      {user && (
+        <div
+          data-modal-content
+          className="relative w-full bg-gray-900 border border-white/10 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[90dvh] overscroll-contain"
+        >
         {/* Header */}
         <div className="p-6 border-b border-white/5 flex items-center justify-between bg-white/5">
-          <h2 className="text-xl font-bold text-white flex items-center gap-2">
+          <h2 id="manage-subscription-modal-title" className="text-xl font-bold text-white flex items-center gap-2">
             <CreditCard className="text-blue-400" size={24} />
             Manage Subscription
           </h2>
           <button
+            type="button"
             onClick={handleClose}
+            disabled={loading || deleting}
             aria-label="Close modal"
-            className="p-2 hover:bg-white/10 rounded-lg transition-colors text-gray-400 hover:text-white"
+            className="p-2 hover:bg-white/10 rounded-lg transition-colors text-gray-400 hover:text-white disabled:opacity-50"
           >
             <X size={20} aria-hidden="true" />
           </button>
@@ -363,8 +348,10 @@ const ManageSubscriptionModal = ({ isOpen, onClose, user, onUpdate }) => {
         {/* Footer */}
         <div className="p-6 border-t border-white/5 flex justify-end gap-3 bg-white/5">
           <button
+            type="button"
             onClick={handleClose}
-            className="px-5 py-2.5 rounded-xl text-gray-300 hover:text-white hover:bg-white/5 transition-colors font-medium"
+            disabled={loading || deleting}
+            className="px-5 py-2.5 rounded-xl text-gray-300 hover:text-white hover:bg-white/5 transition-colors font-medium disabled:opacity-50"
           >
             Cancel
           </button>
@@ -378,9 +365,9 @@ const ManageSubscriptionModal = ({ isOpen, onClose, user, onUpdate }) => {
             Update Subscription
           </button>
         </div>
-      </div>
-    </div>,
-    document.body
+        </div>
+      )}
+    </AppDialog>
   );
 };
 

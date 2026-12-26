@@ -49,6 +49,7 @@ import { handleApiError } from '../utils/errorHandler';
 import IdBadge from '../components/ui/IdBadge';
 const SubscriptionCard = lazy(() => import('../components/subscription/SubscriptionCard'));
 import { getEffectiveTier } from '../utils/subscriptionUtils';
+import { SettingsSkeleton } from '../components/ui/Skeletons';
 
 const SettingsPage = () => {
   const { setUser } = useAuth();
@@ -156,10 +157,16 @@ const SettingsPage = () => {
   });
   const [changingPassword, setChangingPassword] = useState(false);
 
+  const profileAbortRef = useRef(null);
+  const sessionsAbortRef = useRef(null);
+
   // Define fetchProfile BEFORE the useEffect that depends on it (const is not hoisted)
   const fetchProfile = useCallback(async () => {
+    profileAbortRef.current?.abort();
+    const controller = new AbortController();
+    profileAbortRef.current = controller;
     try {
-      const { data } = await api.get('/auth/me');
+      const { data } = await api.get('/auth/me', { signal: controller.signal });
       setProfile(data);
       setUsernameChangedAt(data.usernameChangedAt);
       setProfileForm({
@@ -175,34 +182,53 @@ const SettingsPage = () => {
       // without triggering a separate /auth/refresh cycle (prevents API flooding)
       setUser(data);
     } catch (error) {
+      if (error.name === 'CanceledError' || error.code === 'ERR_CANCELED' || controller.signal.aborted) {
+        return;
+      }
       console.error('Failed to fetch profile:', error);
       handleApiError(error, 'Failed to load profile');
     } finally {
-      setIsLoading(false);
+      if (!controller.signal.aborted) {
+        setIsLoading(false);
+      }
     }
   }, [setUser]);
 
   const fetchSessions = useCallback(async () => {
+    sessionsAbortRef.current?.abort();
+    const controller = new AbortController();
+    sessionsAbortRef.current = controller;
     setSessionsLoading(true);
     try {
-      const { data } = await api.get('/sessions');
+      const { data } = await api.get('/sessions', { signal: controller.signal });
       setSessions(data.sessions || []);
     } catch (error) {
+      if (error.name === 'CanceledError' || error.code === 'ERR_CANCELED' || controller.signal.aborted) {
+        return;
+      }
       console.error('Failed to fetch sessions:', error);
       handleApiError(error, 'Failed to load sessions');
     } finally {
-      setSessionsLoading(false);
+      if (!controller.signal.aborted) {
+        setSessionsLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
     fetchProfile();
+    return () => {
+      profileAbortRef.current?.abort();
+    };
   }, [fetchProfile]);
 
   useEffect(() => {
     if (activeTab === 'sessions') {
       fetchSessions();
     }
+    return () => {
+      sessionsAbortRef.current?.abort();
+    };
   }, [activeTab, fetchSessions]);
 
   useEffect(() => {
@@ -246,17 +272,26 @@ const SettingsPage = () => {
       return;
     }
     setUsernameStatus('checking');
+    const controller = new AbortController();
     const timeoutId = setTimeout(async () => {
       try {
-        const { data } = await api.get(`/auth/check-username/${profileForm.username}`);
+        const { data } = await api.get(`/auth/check-username/${profileForm.username}`, {
+          signal: controller.signal,
+        });
         setUsernameStatus(
           data.available ? 'available' : data.reason === 'reserved' ? 'reserved' : 'taken'
         );
-      } catch {
+      } catch (err) {
+        if (err.name === 'CanceledError' || err.code === 'ERR_CANCELED' || controller.signal.aborted) {
+          return;
+        }
         setUsernameStatus('idle');
       }
     }, 300);
-    return () => clearTimeout(timeoutId);
+    return () => {
+      clearTimeout(timeoutId);
+      controller.abort();
+    };
   }, [profileForm.username, profile?.username, canChangeUsername]);
 
   const handleSaveProfile = async () => {
@@ -477,11 +512,7 @@ const SettingsPage = () => {
   };
 
   if (isLoading) {
-    return (
-      <div className="flex items-center justify-center h-64">
-        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-500"></div>
-      </div>
-    );
+    return <SettingsSkeleton />;
   }
 
   return (

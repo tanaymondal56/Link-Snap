@@ -78,19 +78,35 @@ const DeviceTargetingSection = ({
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
   const [showInfo, setShowInfo] = useState(false);
   const [dropdownPosition, setDropdownPosition] = useState({ top: 0, left: 0, width: 0 });
+  const [portalContainer, setPortalContainer] = useState(null);
 
   const buttonRef = useRef(null);
 
-  // Calculate dropdown position when opening
+  // Calculate viewport-relative dropdown position & top-layer-safe portal container when opening
   useEffect(() => {
-    if (isDropdownOpen && buttonRef.current) {
-      const rect = buttonRef.current.getBoundingClientRect();
-      setDropdownPosition({
-        top: rect.bottom + window.scrollY + 4,
-        left: rect.left + window.scrollX,
-        width: rect.width,
-      });
-    }
+    if (!isDropdownOpen || !buttonRef.current) return;
+
+    const updatePosition = () => {
+      const btn = buttonRef.current;
+      if (!btn) return;
+      const rect = btn.getBoundingClientRect();
+      const spaceBelow = window.innerHeight - rect.bottom - 8;
+      const openUpward = spaceBelow < 180 && rect.top > spaceBelow;
+      setDropdownPosition(
+        openUpward
+          ? { bottom: window.innerHeight - rect.top + 4, left: rect.left, width: rect.width }
+          : { top: rect.bottom + 4, left: rect.left, width: rect.width }
+      );
+      setPortalContainer(btn.closest('dialog') || document.body);
+    };
+
+    updatePosition();
+    window.addEventListener('resize', updatePosition);
+    window.addEventListener('scroll', updatePosition, true);
+    return () => {
+      window.removeEventListener('resize', updatePosition);
+      window.removeEventListener('scroll', updatePosition, true);
+    };
   }, [isDropdownOpen]);
 
   // Get available devices (ones not already added)
@@ -349,8 +365,9 @@ const DeviceTargetingSection = ({
                 {isDropdownOpen ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
               </button>
 
-              {/* Portal-based dropdown to avoid overflow/z-index issues */}
+              {/* Portal into enclosing top-layer <dialog> when inside a modal (falls back to document.body) */}
               {isDropdownOpen &&
+                portalContainer &&
                 createPortal(
                   <>
                     {/* Backdrop to close dropdown */}
@@ -363,6 +380,7 @@ const DeviceTargetingSection = ({
                       className="fixed bg-gray-900 border border-gray-700 rounded-lg shadow-2xl overflow-hidden z-[101] animate-fade-in max-h-60 overflow-y-auto"
                       style={{
                         top: dropdownPosition.top,
+                        bottom: dropdownPosition.bottom,
                         left: dropdownPosition.left,
                         width: dropdownPosition.width,
                       }}
@@ -386,7 +404,7 @@ const DeviceTargetingSection = ({
                       })}
                     </div>
                   </>,
-                  document.body
+                  portalContainer
                 )}
             </div>
           )}

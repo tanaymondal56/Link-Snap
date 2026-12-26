@@ -1,4 +1,4 @@
-import { useNavigate } from 'react-router';
+import { useNavigate, Navigate } from 'react-router';
 import { useAuth } from '../context/AuthContext';
 import { useEffect, useState, useCallback, useRef } from 'react';
 import api from '../api/axios';
@@ -7,7 +7,6 @@ import {
   Mail, 
   ArrowRight, 
   ShieldX, 
-  LogOut, 
   Shield, 
   Eye, 
   EyeOff,
@@ -16,7 +15,6 @@ import {
   Fingerprint,
   RefreshCw
 } from 'lucide-react';
-import LazyPullToRefresh from './LazyPullToRefresh';
 import {
   hasTrustedDeviceMarker,
   authenticateWithBiometric,
@@ -26,7 +24,7 @@ import {
   cancelWebAuthnCeremony,
 } from '../utils/deviceAuth';
 
-const AdminLayout = ({ children }) => {
+const AdminLayout = () => {
   const { user, login, logout, loading: authLoading, isAdmin, setUser } = useAuth();
   const navigate = useNavigate();
 
@@ -669,43 +667,8 @@ const AdminLayout = ({ children }) => {
     );
   }
 
-  // 4. Admin Panel
-  return (
-    <div className="min-h-screen bg-gradient-to-br from-gray-900 via-gray-950 to-black text-white">
-      <nav className="bg-gray-900/80 backdrop-blur-xl border-b border-white/5 p-4 sticky top-0 z-50">
-        <div className="container mx-auto flex justify-between items-center">
-          <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-lg bg-gradient-to-br from-purple-500 to-pink-600 flex items-center justify-center shadow-lg shadow-purple-500/20">
-              <Shield className="h-5 w-5 text-white" />
-            </div>
-            <h1 className="text-lg font-bold bg-gradient-to-r from-purple-400 to-pink-400 bg-clip-text text-transparent">
-              Admin Panel
-            </h1>
-          </div>
-          <div className="flex gap-3 items-center">
-            <a 
-              href="/dashboard" 
-              className="text-sm text-gray-400 hover:text-white transition-colors px-3 py-2 rounded-lg hover:bg-white/5"
-            >
-              Back to App
-            </a>
-            <button
-              onClick={logout}
-              className="flex items-center gap-2 px-4 py-2 bg-red-500/10 hover:bg-red-500/20 border border-red-500/20 text-red-400 hover:text-red-300 rounded-lg transition-all text-sm font-medium"
-            >
-              <LogOut size={16} />
-              Logout
-            </button>
-          </div>
-        </div>
-      </nav>
-      <main className="container mx-auto p-6">
-        <LazyPullToRefresh onRefresh={() => window.location.reload()}>
-          {children}
-        </LazyPullToRefresh>
-      </main>
-    </div>
-  );
+  // 4. Authenticated Admin -> Always route cleanly to Admin Console
+  return <Navigate to="/admin-console/overview" replace />;
 };
 
 export default AdminLayout;

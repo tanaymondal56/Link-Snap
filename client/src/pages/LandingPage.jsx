@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, lazy, Suspense } from 'react';
+import { useState, useEffect, useCallback, useRef, lazy, Suspense } from 'react';
 import { Link } from 'react-router';
 import { Helmet } from 'react-helmet-async';
 // Lazy load QRCodeSVG (only needed after link creation)
@@ -102,6 +102,57 @@ const getDisplayDomain = (fullDomain) => {
   return `${domain.slice(0, 8)}...${domain.slice(-8)}`;
 };
 
+const TURNSTILE_SCRIPT_SRC = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+let turnstileScriptPromise = null;
+
+const loadTurnstileScript = () => {
+  if (typeof window === 'undefined') return Promise.reject(new Error('No window'));
+  if (window.turnstile) return Promise.resolve(window.turnstile);
+  if (turnstileScriptPromise) return turnstileScriptPromise;
+
+  turnstileScriptPromise = new Promise((resolve, reject) => {
+    const existing = document.querySelector(`script[src="${TURNSTILE_SCRIPT_SRC}"]`);
+    if (existing) {
+      if (window.turnstile) {
+        resolve(window.turnstile);
+        return;
+      }
+      existing.addEventListener('load', () => resolve(window.turnstile), { once: true });
+      existing.addEventListener(
+        'error',
+        () => {
+          turnstileScriptPromise = null;
+          existing.remove();
+          reject(new Error('Failed to load Turnstile'));
+        },
+        { once: true }
+      );
+      return;
+    }
+
+    const script = document.createElement('script');
+    script.src = TURNSTILE_SCRIPT_SRC;
+    script.async = true;
+    script.defer = true;
+    script.onload = () => {
+      if (window.turnstile) {
+        resolve(window.turnstile);
+      } else {
+        turnstileScriptPromise = null;
+        reject(new Error('Turnstile API unavailable'));
+      }
+    };
+    script.onerror = () => {
+      turnstileScriptPromise = null;
+      script.remove();
+      reject(new Error('Failed to load Turnstile'));
+    };
+    document.head.appendChild(script);
+  });
+
+  return turnstileScriptPromise;
+};
+
 const LandingPage = () => {
   const { user, openAuthModal } = useAuth();
   const appVersion = useAppVersion();
@@ -152,6 +203,107 @@ const LandingPage = () => {
 
   // Guest warning state
   const [showGuestWarning, setShowGuestWarning] = useState(false);
+
+  // Optional Cloudflare Turnstile state (anonymous shortening only, disabled by default)
+  const [turnstileConfig, setTurnstileConfig] = useState({
+    turnstileAnonEnabled: false,
+    turnstileSiteKey: '',
+  });
+  const [turnstileToken, setTurnstileToken] = useState('');
+  const [turnstileError, setTurnstileError] = useState('');
+  const turnstileContainerRef = useRef(null);
+  const turnstileWidgetIdRef = useRef(null);
+
+  const showTurnstile =
+    !user && Boolean(turnstileConfig.turnstileAnonEnabled && turnstileConfig.turnstileSiteKey);
+
+  // Fetch public Turnstile config only when logged out (silent fallback on error/offline)
+  useEffect(() => {
+    if (user) {
+      setTurnstileConfig({ turnstileAnonEnabled: false, turnstileSiteKey: '' });
+      setTurnstileToken('');
+      setTurnstileError('');
+      return;
+    }
+
+    const controller = new AbortController();
+    const fetchPublicConfig = async () => {
+      try {
+        const { data } = await api.get('/url/public-config', { signal: controller.signal });
+        if (!controller.signal.aborted) {
+          setTurnstileConfig({
+            turnstileAnonEnabled: Boolean(data?.turnstileAnonEnabled),
+            turnstileSiteKey: typeof data?.turnstileSiteKey === 'string' ? data.turnstileSiteKey : '',
+          });
+        }
+      } catch {
+        // Silent fallback so offline PWA and normal landing never break
+        if (!controller.signal.aborted) {
+          setTurnstileConfig({ turnstileAnonEnabled: false, turnstileSiteKey: '' });
+        }
+      }
+    };
+
+    fetchPublicConfig();
+    return () => controller.abort();
+  }, [user]);
+
+  // Dynamically load and render Cloudflare Turnstile ONLY when enabled & anonymous
+  useEffect(() => {
+    if (!showTurnstile || !turnstileContainerRef.current) return;
+
+    let cancelled = false;
+    setTurnstileError('');
+
+    loadTurnstileScript()
+      .then((turnstile) => {
+        if (cancelled || !turnstile || !turnstileContainerRef.current) return;
+        turnstileWidgetIdRef.current = turnstile.render(turnstileContainerRef.current, {
+          sitekey: turnstileConfig.turnstileSiteKey,
+          theme: 'dark',
+          callback: (token) => {
+            setTurnstileToken(token);
+            setTurnstileError('');
+          },
+          'expired-callback': () => {
+            setTurnstileToken('');
+          },
+          'error-callback': () => {
+            setTurnstileToken('');
+            setTurnstileError('Security challenge failed. Please refresh or retry.');
+          },
+        });
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setTurnstileError('Unable to load security verification. Please check your connection.');
+        }
+      });
+
+    return () => {
+      cancelled = true;
+      if (turnstileWidgetIdRef.current != null && window.turnstile) {
+        try {
+          window.turnstile.remove(turnstileWidgetIdRef.current);
+        } catch {
+          // Ignore removal errors on unmount
+        }
+        turnstileWidgetIdRef.current = null;
+      }
+      setTurnstileToken('');
+    };
+  }, [showTurnstile, turnstileConfig.turnstileSiteKey]);
+
+  const resetTurnstile = useCallback(() => {
+    setTurnstileToken('');
+    if (turnstileWidgetIdRef.current != null && window.turnstile) {
+      try {
+        window.turnstile.reset(turnstileWidgetIdRef.current);
+      } catch {
+        // Ignore reset errors
+      }
+    }
+  }, []);
 
   useEffect(() => {
     setCustomExpiresAtMin(toInputDateTime(new Date()));
@@ -223,6 +375,15 @@ const LandingPage = () => {
       return;
     }
 
+    // Require Turnstile challenge completion for guests when admin-enabled
+    if (showTurnstile && !turnstileToken) {
+      showToast.warning(
+        'Please complete the security verification challenge before shortening.',
+        'Verification Required'
+      );
+      return;
+    }
+
     // Check for guest user and show warning
     if (!user && !isConfirmedGuest) {
       setShowGuestWarning(true);
@@ -232,6 +393,10 @@ const LandingPage = () => {
     setIsLoading(true);
     try {
       const payload = { originalUrl: normalizeUrl(url) };
+
+      if (showTurnstile && turnstileToken) {
+        payload.turnstileToken = turnstileToken;
+      }
 
       // Add custom alias for logged-in users
       if (user && customAlias && customAlias.length >= 3) {
@@ -292,6 +457,9 @@ const LandingPage = () => {
       }
     } finally {
       setIsLoading(false);
+      if (showTurnstile) {
+        resetTurnstile();
+      }
     }
   };
 
@@ -709,6 +877,18 @@ const LandingPage = () => {
                     </div>
                   )}
                 </div>
+
+                {showTurnstile && (
+                  <div className="space-y-1.5 pt-1">
+                    <div
+                      ref={turnstileContainerRef}
+                      className="flex justify-center min-h-[65px] rounded-xl overflow-hidden"
+                    />
+                    {turnstileError && (
+                      <p className="text-xs text-red-400 text-center">{turnstileError}</p>
+                    )}
+                  </div>
+                )}
 
                 <button
                   type="submit"
