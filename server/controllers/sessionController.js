@@ -5,6 +5,7 @@ import {
   formatSessionForResponse,
   terminateAllUserSessions 
 } from '../utils/sessionHelper.js';
+import { clearAllAuthCookies } from './authController.js';
 import logger from '../utils/logger.js';
 
 // @desc    Get all sessions for current user
@@ -138,12 +139,14 @@ export const terminateAllSessions = async (req, res) => {
     
     const terminatedCount = await terminateAllUserSessions(userId);
     
-    // Clear current session cookie
-    res.clearCookie('jwt', {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: process.env.COOKIE_SAMESITE || (process.env.NODE_ENV === 'production' ? 'strict' : 'lax')
-    });
+    // Clear both refresh and access cookies + DBSC session cookies cleanly
+    if (req.jwtDecoded?.dbscSessionId) {
+      const safeId = String(req.jwtDecoded.dbscSessionId).replace(/[\r\n"\\;]/g, '');
+      const termHeader = `(terminate); id="${safeId}"`;
+      res.setHeader('Sec-Session-Response', termHeader);
+      res.setHeader('Secure-Session-Response', termHeader);
+    }
+    clearAllAuthCookies(res);
     
     logger.info(`[Session] User ${userId} logged out everywhere (${terminatedCount} sessions)`);
     

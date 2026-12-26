@@ -92,19 +92,12 @@ export default defineConfig(async ({ mode }) => {
         },
       }),
       ...devPlugins, // Click-to-code inspector + debug toolbar (dev only)
-      // Brotli compression for production builds (70-80% size reduction)
-      viteCompression({
-        algorithm: 'brotliCompress',
-        ext: '.br',
-        threshold: 10240, // Only compress files > 10KB
-        deleteOriginFile: false, // Keep original files
-      }),
-      // Also create gzip for older browsers
+      // Gzip pre-compression for K8s Nginx fallback (gzip_static on)
       viteCompression({
         algorithm: 'gzip',
         ext: '.gz',
-        threshold: 10240,
-        deleteOriginFile: false,
+        threshold: 10240, // Only compress files > 10KB
+        deleteOriginFile: false, // Keep original files
       }), VitePWA({
         // Use prompt mode to show mandatory update dialog
         // The new SW will wait until user clicks Update
@@ -124,8 +117,8 @@ export default defineConfig(async ({ mode }) => {
             /^\/api/,           // API routes
             /^\/__/,            // Internal routes
             /^\/quiz/,          // Secondary apps
-            /^\/(?!(login|register|dashboard|admin|admin-console|settings|pricing|changelog|roadmap|profile|appeals|verify|forgot|reset|redeem|bio|legal|terms|privacy|cookies|account-suspended|u|easter|dev|teapot|404)\b)[a-zA-Z0-9_-]{1,50}$/, // Short URL patterns
-            /^\/(?!(login|register|dashboard|admin|admin-console|settings|pricing|changelog|roadmap|profile|appeals|verify|forgot|reset|redeem|bio|legal|terms|privacy|cookies|account-suspended|u|easter|dev|teapot|404)\b)[a-zA-Z0-9_-]{1,50}\+$/, // Preview URL patterns
+            /^\/(?!(login|register|verify-email|verify-otp|forgot-password|reset-password|account-suspended|pricing|redeem|terms|privacy|cookies|changelog|roadmap|easter|dev|404|teapot|u|dashboard|admin|admin-console)(?=$|\/))[a-zA-Z0-9_-]{1,50}$/, // Short URL patterns
+            /^\/(?!(login|register|verify-email|verify-otp|forgot-password|reset-password|account-suspended|pricing|redeem|terms|privacy|cookies|changelog|roadmap|easter|dev|404|teapot|u|dashboard|admin|admin-console)(?=$|\/))[a-zA-Z0-9_-]{1,50}\+$/, // Preview URL patterns
           ],
           // IMPORTANT: Must be false for prompt mode!
           // skipWaiting:false means new SW waits until updateServiceWorker(true) is called
@@ -137,12 +130,29 @@ export default defineConfig(async ({ mode }) => {
           // Runtime caching for static assets & offline fallbacks
           runtimeCaching: [
             {
-              // Catch all script, style, and worker chunks (including hashed /assets/*.js chunks)
-              urlPattern: ({ request, url }) =>
-                request.destination === 'script' ||
-                request.destination === 'style' ||
-                request.destination === 'worker' ||
-                url.pathname.startsWith('/assets/'),
+              // Immutable content-hashed Vite bundles (/assets/*) — safe for CacheFirst
+              urlPattern: ({ sameOrigin, url }) =>
+                sameOrigin && url.pathname.startsWith('/assets/'),
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'static-assets',
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+                expiration: {
+                  maxEntries: 250,
+                  maxAgeSeconds: 30 * 24 * 60 * 60, // 30 days
+                },
+              },
+            },
+            {
+              // Non-hashed same-origin scripts/styles/workers — keep StaleWhileRevalidate
+              // (Avoids caching third-party scripts like Razorpay checkout or Turnstile)
+              urlPattern: ({ sameOrigin, request }) =>
+                sameOrigin &&
+                (request.destination === 'script' ||
+                  request.destination === 'style' ||
+                  request.destination === 'worker'),
               handler: 'StaleWhileRevalidate',
               options: {
                 cacheName: 'static-resources',
@@ -150,7 +160,7 @@ export default defineConfig(async ({ mode }) => {
                   statuses: [0, 200],
                 },
                 expiration: {
-                  maxEntries: 250,
+                  maxEntries: 60,
                   maxAgeSeconds: 30 * 24 * 60 * 60, // 30 days
                 },
               },
@@ -322,8 +332,8 @@ export default defineConfig(async ({ mode }) => {
       assetsInlineLimit: 4096, // Inline assets < 4kb as base64
       // Source maps for production debugging (optional)
       sourcemap: false,
-      // Target modern browsers for smaller bundles
-      target: 'es2020',
+      // Target modern browsers for smaller bundles and ES2023 built-ins (.toSorted/.toReversed)
+      target: 'es2023',
       // Enable CSS minification
       reportCompressedSize: false, // Faster builds
     },

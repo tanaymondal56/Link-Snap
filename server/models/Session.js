@@ -105,10 +105,11 @@ sessionSchema.index({ userId: 1, lastActiveAt: 1 });
 
 // Grace-window lookups: validateSession queries by previousTokenHash on
 // every refresh issued within the 30s rotation grace period — without this
-// sparse index those lookups are full collection scans.
+// partial index those lookups are full collection scans.
+// Note: MongoDB forbids combining sparse:true with partialFilterExpression (error code 67).
 sessionSchema.index(
   { previousTokenHash: 1 },
-  { sparse: true, partialFilterExpression: { previousTokenHash: { $type: 'string' } } }
+  { partialFilterExpression: { previousTokenHash: { $type: 'string' } } }
 );
 
 // Note: Use hashToken from sessionHelper.js for token operations

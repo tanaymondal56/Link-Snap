@@ -2,6 +2,7 @@ import { useState, useEffect, Fragment, lazy, Suspense } from 'react';
 import { Link } from 'react-router';
 import api from '../api/axios';
 import showToast from '../utils/toastUtils';
+import { sanitizeHref } from '../utils/urlHelper';
 import { useConfirm } from '../context/ConfirmContext';
 import { useDialog } from '../components/ui/DialogProvider';
 const BanUserModal = lazy(() => import('../components/BanUserModal'));
@@ -1460,7 +1461,7 @@ const AdminDashboard = () => {
                                   <p className="text-xs text-gray-500">Website</p>
                                   {user.website ? (
                                     <a
-                                      href={user.website}
+                                      href={sanitizeHref(user.website)}
                                       target="_blank"
                                       rel="noopener noreferrer"
                                       className="text-sm text-green-400 hover:underline truncate block max-w-[150px]"
@@ -1852,7 +1853,7 @@ const AdminDashboard = () => {
                       {/* Actions */}
                       <div className="px-3 pb-3 flex gap-2">
                         <a
-                          href={link.originalUrl}
+                          href={sanitizeHref(link.originalUrl)}
                           target="_blank"
                           rel="noopener noreferrer"
                           className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-gray-700/50 text-gray-300 hover:bg-gray-700 transition-colors"
@@ -1999,7 +2000,7 @@ const AdminDashboard = () => {
                         <td className="px-6 py-4 text-right">
                           <div className="flex items-center justify-end gap-2">
                             <a
-                              href={link.originalUrl}
+                              href={sanitizeHref(link.originalUrl)}
                               target="_blank"
                               rel="noopener noreferrer"
                               className="p-2 hover:bg-white/10 rounded-lg text-gray-400 hover:text-white"

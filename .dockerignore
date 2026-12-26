@@ -5,57 +5,75 @@
 # CI/CD and agent workspace
 .github
 .agents
+.agent
 .gemini
+.antigravity
+GEMINI.md
+DIRECTORY.md
 
 # Dependencies and build outputs
 **/node_modules
 **/dist
+**/dev-dist
 **/build
 **/.cache
 **/.vite
+**/coverage
+**/*.tsbuildinfo
+**/.eslintcache
 
-# Environment files and credentials
+# Environment files, credentials, and Dockerfiles
 **/.env*
 !**/.env.example
+**/secrets.yaml
+**/*.local
+**/Dockerfile
+**/.dockerignore
 
 # Documentation, study notes, and planning documents
 *.md
+DOCs/
+feature-list/
+feature-docs/
 plans/
+fix-needed/
 Notes/
 study/
 audits-plan/
+testing/
+scratch/
+Staging Test/
 
 # Infrastructure and separate deployment directories
 terraform/
 k8s/
 cf-pages/
+My-VM-Automation/
+
+# Server admin/dev/test files — keep ONLY K8s CronJob scripts in production image
+server/scripts/*
+!server/scripts/runBanScheduler.js
+!server/scripts/runSafeBrowsingScan.js
+server/tests/
+server/check_counts.js
+server/migration/
+server/nodemon.json
+server/eslint.config.js
+server/.prettierrc
+
+# Client edge functions and dev-only tooling — never needed in Nginx container
+client/functions/
+client/eslint.config.js
+client/generate-icons.js
+client/nodemon.json
 
 # OS and Editor metadata
 .DS_Store
 Thumbs.db
+Desktop.ini
 .vscode/
 .idea/
 *.log
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
-
-
-cf-pages/
-.agents/
-.agent/
-GEMINI.md
-DIRECTORY.md
-.gemini/
-.antigravity/
-Staging Test/
-DOCs/
-feature-list/
-feature-docs/
-plans/
-fix-needed/
-audits-plan/
-My-VM-Automation/
-Notes/
-testing/
-study/

@@ -28,10 +28,13 @@ const getRedisConnectionOptions = () => {
   if (process.env.REDIS_URL) {
     try {
       const u = new URL(process.env.REDIS_URL);
+      const dbPath = u.pathname && u.pathname.length > 1 ? parseInt(u.pathname.slice(1), 10) : NaN;
       baseOptions = {
         host: u.hostname,
         port: parseInt(u.port, 10) || 6379,
-        password: u.password || undefined,
+        username: u.username ? decodeURIComponent(u.username) : undefined,
+        password: u.password ? decodeURIComponent(u.password) : undefined,
+        db: Number.isInteger(dbPath) && dbPath >= 0 ? dbPath : undefined,
         // Enable TLS for rediss:// protocol (managed Redis with TLS)
         tls: u.protocol === 'rediss:' ? {} : undefined,
       };

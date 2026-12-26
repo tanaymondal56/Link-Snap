@@ -145,6 +145,9 @@ urlSchema.index({ safetyStatus: 1, createdAt: -1 });
 // Index for admin link search by isActive status and compound active+safety filter
 urlSchema.index({ isActive: 1, createdAt: -1 });
 urlSchema.index({ isActive: 1, safetyStatus: 1, createdAt: -1 });
+// Compound indexes for Safe Browsing stale & pending batch scans
+urlSchema.index({ isActive: 1, lastCheckedAt: 1 });
+urlSchema.index({ safetyStatus: 1, manualSafetyOverride: 1 });
 
 
 const Url = mongoose.model('Url', urlSchema);

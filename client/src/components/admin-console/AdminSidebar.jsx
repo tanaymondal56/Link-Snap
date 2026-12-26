@@ -47,8 +47,8 @@ const AdminSidebar = ({ isOpen, onClose }) => {
       {/* Sidebar */}
       <aside 
         className={`
-            fixed top-6 bottom-6 lg:left-6 z-[70] w-64 flex flex-col will-change-transform transition-[left] duration-300 ease-out
-            ${isOpen ? 'left-6' : '-left-80 lg:left-6'}
+            fixed top-6 bottom-6 left-6 z-[70] w-64 flex flex-col will-change-transform transition-transform duration-300 ease-out
+            ${isOpen ? 'translate-x-0' : '-translate-x-[calc(100%+2rem)] lg:translate-x-0'}
         `}
       >
       {/* Glass Dock Container */}

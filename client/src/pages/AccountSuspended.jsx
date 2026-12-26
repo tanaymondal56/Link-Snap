@@ -52,15 +52,8 @@ const AccountSuspended = () => {
   const [maxAppeals, setMaxAppeals] = useState(3);
   const [timeRemaining, setTimeRemaining] = useState(null);
 
-  useEffect(() => {
-    // Clear session storage after component mounts
-    sessionStorage.removeItem('banMessage');
-    sessionStorage.removeItem('banReason');
-    sessionStorage.removeItem('banSupport');
-    sessionStorage.removeItem('banBannedAt');
-    sessionStorage.removeItem('banBannedUntil');
-    // Keep email and token for appeal form
-  }, []);
+  // Preserve ban details in sessionStorage across StrictMode mounts & PullToRefresh reloads
+  // (cleared automatically when the browser tab closes or on a subsequent login).
 
   // Countdown timer for temporary bans
   useEffect(() => {

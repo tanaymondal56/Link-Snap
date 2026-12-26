@@ -50,7 +50,7 @@ spec:
   policyTypes:
     - Egress
   egress:
-    # HTTPS: MongoDB Atlas/CosmosDB, Stripe, Google SafeBrowsing, Upstash, LemonSqueezy
+    # HTTPS: MongoDB Atlas/CosmosDB, Stripe, Google SafeBrowsing, Upstash, Resend, LemonSqueezy, Razorpay
     - ports:
         - protocol: TCP
           port: 443
@@ -58,11 +58,21 @@ spec:
     - ports:
         - protocol: TCP
           port: 6379
+    # MongoDB Atlas wire protocol (mongodb+srv://)
+    - ports:
+        - protocol: TCP
+          port: 27017
     # Azure CosmosDB MongoDB wire protocol (ports 10250-10260)
     - ports:
         - protocol: TCP
           port: 10250
           endPort: 10260
+    # SMTP email fallback (STARTTLS 587 / SMTPS 465)
+    - ports:
+        - protocol: TCP
+          port: 587
+        - protocol: TCP
+          port: 465
 
 ---
 # ─── Redis Ingress ───────────────────────────────────────────────────────────
@@ -106,6 +116,8 @@ spec:
     - ports:
         - protocol: TCP
           port: 443
+        - protocol: TCP
+          port: 7844
         - protocol: UDP
           port: 7844
     - to:
@@ -134,6 +146,9 @@ spec:
         - podSelector:
             matchLabels:
               app: cloudflared-tunnel
+        - podSelector:
+            matchLabels:
+              app: linksnap-frontend
       ports:
         - protocol: TCP
           port: 5000
@@ -168,7 +183,7 @@ spec:
 ---
 # ─── Frontend Ingress & Egress ───────────────────────────────────────────────
 # Frontend pod (scaled to 0 in production, used for local/fallback testing).
-# Allow ingress on port 8080 and DNS egress only.
+# Allow ingress on port 8080, DNS egress, and backend proxy egress on port 5000.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -194,3 +209,10 @@ spec:
           port: 53
         - protocol: TCP
           port: 53
+    - to:
+        - podSelector:
+            matchLabels:
+              app: linksnap-backend
+      ports:
+        - protocol: TCP
+          port: 5000

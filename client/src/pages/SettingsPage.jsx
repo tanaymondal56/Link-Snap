@@ -303,7 +303,7 @@ const SettingsPage = () => {
 
     if (passwordForm.newPassword.length < 8) {
       showToast.warning('Password must be at least 8 characters long', 'Weak Password');
-      setIsLoading(false);
+      return;
     }
 
     setChangingPassword(true);
@@ -977,9 +977,9 @@ const SettingsPage = () => {
                       setPasswordForm({ ...passwordForm, newPassword: e.target.value })
                     }
                     className="w-full px-4 py-3 pr-12 rounded-xl bg-gray-800/50 border border-gray-700 text-white placeholder-gray-500 focus:border-purple-500 focus:outline-none focus:ring-1 focus:ring-purple-500"
-                    placeholder="Enter new password (min 6 characters)"
+                    placeholder="Enter new password (min 8 characters)"
                     required
-                    minLength={6}
+                    minLength={8}
                   />
                   <button
                     type="button"
@@ -1144,7 +1144,13 @@ const SettingsPage = () => {
                                 value={editingName}
                                 onChange={(e) => setEditingName(e.target.value)}
                                 onKeyDown={(e) => {
-                                  if (e.key === 'Enter') updateSessionName(session.id);
+                                  if (
+                                    e.key === 'Enter' &&
+                                    !e.nativeEvent.isComposing &&
+                                    e.keyCode !== 229
+                                  ) {
+                                    updateSessionName(session.id);
+                                  }
                                   if (e.key === 'Escape') cancelEditingSession();
                                 }}
                                 placeholder="Enter device name..."

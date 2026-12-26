@@ -117,6 +117,7 @@ const feedbackSchema = new mongoose.Schema({
 feedbackSchema.index({ isDeleted: 1, voteCount: -1, createdAt: -1 });
 feedbackSchema.index({ isDeleted: 1, status: 1, createdAt: -1 });
 feedbackSchema.index({ isDeleted: 1, type: 1, createdAt: -1 });
+feedbackSchema.index({ isDeleted: 1, type: 1, status: 1, voteCount: -1, createdAt: -1 });
 feedbackSchema.index({ isDeleted: 1, createdAt: -1 });
 feedbackSchema.index({ user: 1 });
 feedbackSchema.index({ 'votes.user': 1 });

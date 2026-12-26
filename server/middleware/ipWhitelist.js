@@ -53,40 +53,50 @@ const checkIpAccess = (req) => {
   const normalizedSocketIP = socketIP.replace(/^::ffff:/, '');
 
   // Check if request is coming from a trusted proxy:
-  const isFromTrustedProxy = localhostPatterns.includes(socketIP) ||
+  const isDirectLocalhost = localhostPatterns.includes(socketIP) ||
     localhostPatterns.includes(normalizedSocketIP) ||
     normalizedSocketIP === '127.0.0.1' ||
-    normalizedSocketIP.startsWith('127.') ||
+    normalizedSocketIP.startsWith('127.');
+
+  const isFromTrustedProxy = isDirectLocalhost ||
     envTrustedProxies.includes(normalizedSocketIP) ||
-    isInternalProxySubnet(normalizedSocketIP); // ← Added K8s/Tailscale detection
+    isInternalProxySubnet(normalizedSocketIP);
 
-  // Get client IP - strictly prioritize Cloudflare headers (CF-Connecting-IP / CF-Visitor-IP)
-  // and ensure internal cluster pod subnets (10.42.*, 10.244.*) are never treated as client IPs.
+  // Only read forwarded headers AFTER verifying the direct socket is a trusted proxy
   let clientIP;
-  const cfConnectingIP = typeof req.headers['cf-connecting-ip'] === 'string' ? req.headers['cf-connecting-ip'].trim() : null;
-  const cfVisitorIP = typeof req.headers['cf-visitor-ip'] === 'string' ? req.headers['cf-visitor-ip'].trim() : null;
+  let usedForwardedHeader = false;
+  if (isFromTrustedProxy) {
+    const cfConnectingIP = typeof req.headers['cf-connecting-ip'] === 'string' ? req.headers['cf-connecting-ip'].trim() : null;
+    const cfVisitorIP = typeof req.headers['cf-visitor-ip'] === 'string' ? req.headers['cf-visitor-ip'].trim() : null;
 
-  if (cfConnectingIP && !isInternalProxySubnet(cfConnectingIP) && !cfConnectingIP.startsWith('2a06:98c0:')) {
-    clientIP = cfConnectingIP;
-  } else if (cfVisitorIP && !isInternalProxySubnet(cfVisitorIP) && !cfVisitorIP.startsWith('2a06:98c0:')) {
-    clientIP = cfVisitorIP;
-  } else if (req.realUserIP && !isInternalProxySubnet(req.realUserIP)) {
-    clientIP = req.realUserIP;
-  } else if (isFromTrustedProxy) {
-    clientIP = cfConnectingIP || cfVisitorIP || req.realUserIP || req.ip || socketIP || 'unknown';
+    if (cfConnectingIP && !isInternalProxySubnet(cfConnectingIP) && !cfConnectingIP.startsWith('2a06:98c0:')) {
+      clientIP = cfConnectingIP;
+      usedForwardedHeader = true;
+    } else if (cfVisitorIP && !isInternalProxySubnet(cfVisitorIP) && !cfVisitorIP.startsWith('2a06:98c0:')) {
+      clientIP = cfVisitorIP;
+      usedForwardedHeader = true;
+    } else if (req.realUserIP && !isInternalProxySubnet(req.realUserIP)) {
+      clientIP = req.realUserIP;
+      usedForwardedHeader = Boolean(cfConnectingIP || cfVisitorIP);
+    } else {
+      clientIP = cfConnectingIP || cfVisitorIP || req.realUserIP || req.ip || socketIP || 'unknown';
+      usedForwardedHeader = Boolean(cfConnectingIP || cfVisitorIP);
+    }
   } else {
-    // Direct connection - use socket IP, ignore headers (prevent spoofing)
+    // Direct untrusted connection - use socket IP, ignore all spoofable proxy headers
     clientIP = socketIP || 'unknown';
   }
 
   // Normalize IPv6-mapped IPv4 addresses (e.g., ::ffff:192.168.1.5 -> 192.168.1.5)
   const normalizedIP = clientIP.replace(/^::ffff:/, '');
 
-  // Check if it's strictly localhost
-  const isLocalhost = localhostPatterns.includes(clientIP) ||
+  // Only grant localhost bypass when the direct connection itself is loopback (never via spoofed proxy headers)
+  const isLocalhost = isDirectLocalhost && !usedForwardedHeader && (
+    localhostPatterns.includes(clientIP) ||
     localhostPatterns.includes(normalizedIP) ||
     normalizedIP === '127.0.0.1' ||
-    normalizedIP.startsWith('127.');
+    normalizedIP.startsWith('127.')
+  );
 
   // Check if IP is in the allowed list
   const isInAllowedList = allowedIPs.some(ip => {
@@ -120,6 +130,9 @@ export const ipWhitelist = async (req, res, next) => {
     if (token) {
       try {
         const decoded = jwt.verify(token, process.env.JWT_ACCESS_SECRET, { algorithms: ['HS256'] });
+        if (decoded.type === 'appeal' || decoded.aud === 'ban-appeal') {
+          return res.status(404).json({ message: 'Not Found' });
+        }
 
         // Check if user is a regular admin
         const user = await User.findById(decoded.id).select('role isActive').lean();
@@ -182,6 +195,9 @@ export const strictIpWhitelist = async (req, res, next) => {
     if (token) {
       try {
         const decoded = jwt.verify(token, process.env.JWT_ACCESS_SECRET, { algorithms: ['HS256'] });
+        if (decoded.type === 'appeal' || decoded.aud === 'ban-appeal') {
+          return res.status(404).json({ message: 'Not Found' });
+        }
         const user = await User.findById(decoded.id).select('role isActive').lean();
 
         if (user && user.role === 'admin' && user.isActive) {

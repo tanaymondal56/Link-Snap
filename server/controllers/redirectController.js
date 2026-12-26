@@ -13,6 +13,28 @@ import { bloomExists } from '../services/bloomFilterService.js';
 import { isBotRequest } from '../utils/botDetector.js';
 import { recordClickBurst } from '../services/restrictedZoneService.js';
 import { getUserIP } from '../middleware/strictProxyGate.js';
+import { safeCompare } from '../utils/cryptoUtils.js';
+
+// Short-lived HMAC confirmation token for anonymous anti-phishing interstitials
+// Prevents attackers from bypassing the warning page with a static ?confirmed=1 query param.
+const INTERSTITIAL_TOKEN_TTL_SEC = 120;
+const getInterstitialSecret = () => process.env.JWT_ACCESS_SECRET || process.env.SESSION_SECRET || 'linksnap-interstitial-dev';
+
+export const createInterstitialConfirmToken = (shortId, exp = Math.floor(Date.now() / 1000) + INTERSTITIAL_TOKEN_TTL_SEC) => {
+    const sig = crypto.createHmac('sha256', getInterstitialSecret()).update(`${shortId}:${exp}`).digest('base64url');
+    return `${exp}.${sig}`;
+};
+
+export const verifyInterstitialConfirmToken = (shortId, token) => {
+    if (!token || typeof token !== 'string') return false;
+    const dotIdx = token.indexOf('.');
+    if (dotIdx <= 0) return false;
+    const exp = Number(token.slice(0, dotIdx));
+    const providedSig = token.slice(dotIdx + 1);
+    if (!Number.isFinite(exp) || exp < Math.floor(Date.now() / 1000)) return false;
+    const expectedSig = crypto.createHmac('sha256', getInterstitialSecret()).update(`${shortId}:${exp}`).digest('base64url');
+    return safeCompare(providedSig, expectedSig);
+};
 
 // Helper to escape HTML to prevent XSS
 const escapeHtml = (unsafe) => {
@@ -27,7 +49,15 @@ const escapeHtml = (unsafe) => {
 
 export const isInternalDomain = (domain) => {
     if (!domain || typeof domain !== 'string') return false;
-    const clean = domain.toLowerCase().replace(/:\d+$/, '').trim();
+    let host = domain.trim();
+    if (/^https?:\/\//i.test(host)) {
+        try {
+            host = new URL(host).hostname;
+        } catch {
+            return false;
+        }
+    }
+    const clean = host.toLowerCase().replace(/:\d+$/, '').trim();
     return clean === 'lksnp.qzz.io' ||
            clean.endsWith('.lksnp.qzz.io') ||
            clean === 'link-snap.pages.dev' ||
@@ -2506,26 +2536,27 @@ export const redirectUrl = async (req, res, next) => {
                 trackVisit(cached._id, req, { deviceMatchType });
             }
 
-            // Preserve query parameters (UTM tags, etc.)
+            // Preserve query parameters (UTM tags, etc.), stripping internal confirmation tokens
+            const forwardQueryEntries = Object.entries(req.query).filter(([key]) => key !== 'confirmed' && key !== 'confirm_token');
             let finalUrl = targetUrl;
-            if (Object.keys(req.query).length > 0) {
+            if (forwardQueryEntries.length > 0) {
                 try {
                     const urlObj = new URL(targetUrl);
-                    for (const [key, value] of Object.entries(req.query)) {
+                    for (const [key, value] of forwardQueryEntries) {
                         urlObj.searchParams.append(key, value);
                     }
                     finalUrl = urlObj.toString();
                 } catch {
                     // If targetUrl is relative or invalid, simplistic append (fallback)
                     const separator = targetUrl.includes('?') ? '&' : '?';
-                    const queryString = new URLSearchParams(req.query).toString();
+                    const queryString = new URLSearchParams(forwardQueryEntries).toString();
                     finalUrl = `${targetUrl}${separator}${queryString}`;
                 }
             }
 
-            // Zero-Day Phishing Interstitial for Anonymous Links
+            // Zero-Day Phishing Interstitial for Anonymous Links (requires HMAC-signed short-lived token)
             const isAnonymousLink = !cached.ownerId;
-            const isConfirmed = req.query.confirmed === '1';
+            const isConfirmed = verifyInterstitialConfirmToken(shortId, req.query.confirm_token || req.query.confirmed);
             if (isAnonymousLink && !isConfirmed && !isBot && !isInternalDomain(finalUrl)) {
                 return res.send(getAnonymousRedirectInterstitialPage(finalUrl, shortId, res.locals.nonce));
             }
@@ -2659,26 +2690,27 @@ export const redirectUrl = async (req, res, next) => {
             trackVisit(url._id, req, { deviceMatchType });
         }
 
-        // Preserve query parameters (UTM tags, etc.)
+        // Preserve query parameters (UTM tags, etc.), stripping internal confirmation tokens
+        const forwardQueryEntries = Object.entries(req.query).filter(([key]) => key !== 'confirmed' && key !== 'confirm_token');
         let finalUrl = targetUrl;
-        if (Object.keys(req.query).length > 0) {
+        if (forwardQueryEntries.length > 0) {
             try {
                 const urlObj = new URL(targetUrl);
-                for (const [key, value] of Object.entries(req.query)) {
+                for (const [key, value] of forwardQueryEntries) {
                     urlObj.searchParams.append(key, value);
                 }
                 finalUrl = urlObj.toString();
             } catch {
                 // If targetUrl is relative or invalid, simplistic append (fallback)
                 const separator = targetUrl.includes('?') ? '&' : '?';
-                const queryString = new URLSearchParams(req.query).toString();
+                const queryString = new URLSearchParams(forwardQueryEntries).toString();
                 finalUrl = `${targetUrl}${separator}${queryString}`;
             }
         }
 
-        // Zero-Day Phishing Interstitial for Anonymous Links
+        // Zero-Day Phishing Interstitial for Anonymous Links (requires HMAC-signed short-lived token)
         const isAnonymousLink = !url.createdBy;
-        const isConfirmed = req.query.confirmed === '1';
+        const isConfirmed = verifyInterstitialConfirmToken(shortId, req.query.confirm_token || req.query.confirmed);
         if (isAnonymousLink && !isConfirmed && !isBot && !isInternalDomain(finalUrl)) {
             return res.send(getAnonymousRedirectInterstitialPage(finalUrl, shortId, res.locals.nonce));
         }

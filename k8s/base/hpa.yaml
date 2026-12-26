@@ -8,7 +8,7 @@ spec:
     kind: Deployment
     name: linksnap-backend
   minReplicas: 2
-  maxReplicas: 6
+  maxReplicas: 4
   metrics:
     - type: Resource
       resource:
@@ -18,7 +18,7 @@ spec:
           averageUtilization: 60
   behavior:
     scaleUp:
-      stabilizationWindowSeconds: 0   # Instantly scale up without waiting for smoothing window
+      stabilizationWindowSeconds: 60   # Prevent pod thrashing on brief CPU spikes
       selectPolicy: Max
       policies:
         - type: Percent

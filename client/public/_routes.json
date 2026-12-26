@@ -1,10 +1,12 @@
 {
   "version": 1,
-  "description": "Route rules for Cloudflare Pages. /api/* is handled by BFF; /[[shortId]] is handled by edge router; static assets bypass functions.",
+  "description": "Route rules for Cloudflare Pages. /api/* is handled by BFF; short links are handled by [[shortId]].js; static assets and canonical SPA routes bypass functions.",
   "include": [
     "/*"
   ],
   "exclude": [
+    "/",
+    "/index.html",
     "/assets/*",
     "/workbox-*",
     "/favicon.ico",
@@ -25,9 +27,37 @@
     "/pwa-512x512.png",
     "/maskable-icon-512x512.png",
     "/offline.html",
+    "/offline.js",
     "/50x.html",
     "/browserconfig.xml",
     "/grid-pattern.svg",
-    "/vite.svg"
+    "/vite.svg",
+    "/login",
+    "/register",
+    "/verify-email/*",
+    "/verify-otp",
+    "/forgot-password",
+    "/reset-password",
+    "/reset-password/*",
+    "/account-suspended",
+    "/pricing",
+    "/redeem",
+    "/redeem/*",
+    "/terms",
+    "/privacy",
+    "/cookies",
+    "/changelog",
+    "/roadmap",
+    "/easter/*",
+    "/dev/*",
+    "/404",
+    "/teapot",
+    "/u/*",
+    "/dashboard",
+    "/dashboard/*",
+    "/admin",
+    "/admin/*",
+    "/admin-console",
+    "/admin-console/*"
   ]
 }

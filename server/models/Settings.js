@@ -1,65 +1,106 @@
 import mongoose from 'mongoose';
 import crypto from 'node:crypto';
 import '../config/env.js';
+import logger from '../utils/logger.js';
 
 // Ensure environment variables are loaded
 // This is needed because ES module imports are hoisted
 
+// Dev-only fallback key (NEVER permitted when NODE_ENV === 'production')
+const DEV_FALLBACK_KEY = 'default-32-char-encryption-key!';
+const GCM_PREFIX = 'gcm:';
+const GCM_IV_LENGTH = 12;
+const GCM_AUTH_TAG_LENGTH = 16;
 
-// Encryption utilities for email password
-// ENCRYPTION_KEY must be EXACTLY 32 characters for AES-256-CBC
-const DEFAULT_KEY = 'default-32-char-encryption-key!'; // Exactly 32 chars
-// Trim any whitespace/CR/LF from the key (Windows line ending fix)
-let ENCRYPTION_KEY = (process.env.ENCRYPTION_KEY || DEFAULT_KEY).trim();
+let keyWarningLogged = false;
 
-// Log for debugging
-console.log(`[Settings] ENCRYPTION_KEY length: ${ENCRYPTION_KEY.length} chars, Buffer size: ${Buffer.from(ENCRYPTION_KEY, 'utf8').length} bytes`);
+const getKeyBuffer = () => {
+    const rawEnvKey = process.env.ENCRYPTION_KEY?.trim();
 
-// Warn if key length is not 32, but we'll pad/truncate it anyway
-if (ENCRYPTION_KEY.length !== 32) {
-    console.warn(`WARNING: ENCRYPTION_KEY should be exactly 32 characters. Current length: ${ENCRYPTION_KEY.length}`);
-    console.warn('Key will be padded/truncated to 32 bytes. Consider setting a proper 32-character ENCRYPTION_KEY in .env');
+    if (!rawEnvKey) {
+        if (process.env.NODE_ENV === 'production') {
+            throw new Error('ENCRYPTION_KEY environment variable is required in production');
+        }
+        if (!keyWarningLogged) {
+            keyWarningLogged = true;
+            logger.warn('[Settings] ENCRYPTION_KEY is not set; using development fallback key.');
+        }
+        const fallbackBuf = Buffer.alloc(32);
+        Buffer.from(DEV_FALLBACK_KEY, 'utf8').copy(fallbackBuf);
+        return fallbackBuf;
+    }
+
+    const byteLen = Buffer.byteLength(rawEnvKey, 'utf8');
+    if (byteLen !== 32) {
+        if (process.env.NODE_ENV === 'production') {
+            throw new Error(`ENCRYPTION_KEY must be exactly 32 UTF-8 bytes in production (got ${byteLen})`);
+        }
+        if (!keyWarningLogged) {
+            keyWarningLogged = true;
+            logger.warn(`[Settings] ENCRYPTION_KEY should be exactly 32 UTF-8 bytes (got ${byteLen}); padding/truncating for non-production use.`);
+        }
+    }
+
+    const keyBuffer = Buffer.alloc(32);
+    Buffer.from(rawEnvKey, 'utf8').copy(keyBuffer);
+    return keyBuffer;
+};
+
+// Fail fast at startup in production if ENCRYPTION_KEY is missing or malformed
+if (process.env.NODE_ENV === 'production') {
+    getKeyBuffer();
 }
 
-const IV_LENGTH = 16;
-
+// Encrypt using authenticated AES-256-GCM: "gcm:<ivHex>:<authTagHex>:<ciphertextHex>"
 const encrypt = (text) => {
     if (!text) return '';
-    console.log('[encrypt] Called with text length:', text.length);
-    console.log('[encrypt] ENCRYPTION_KEY:', ENCRYPTION_KEY.length, 'chars');
     try {
-        // Create a 32-byte buffer from the key (ensures correct length)
-        const keyBuffer = Buffer.alloc(32);
-        Buffer.from(ENCRYPTION_KEY, 'utf8').copy(keyBuffer);
-        console.log('[encrypt] keyBuffer created, length:', keyBuffer.length);
-
-        const iv = crypto.randomBytes(IV_LENGTH);
-        const cipher = crypto.createCipheriv('aes-256-cbc', keyBuffer, iv);
-        let encrypted = cipher.update(text, 'utf8');
-        encrypted = Buffer.concat([encrypted, cipher.final()]);
-        return iv.toString('hex') + ':' + encrypted.toString('hex');
+        const keyBuffer = getKeyBuffer();
+        const iv = crypto.randomBytes(GCM_IV_LENGTH);
+        const cipher = crypto.createCipheriv('aes-256-gcm', keyBuffer, iv, {
+            authTagLength: GCM_AUTH_TAG_LENGTH,
+        });
+        const encrypted = Buffer.concat([cipher.update(text, 'utf8'), cipher.final()]);
+        const authTag = cipher.getAuthTag();
+        return `${GCM_PREFIX}${iv.toString('hex')}:${authTag.toString('hex')}:${encrypted.toString('hex')}`;
     } catch (error) {
-        console.error('Encryption error:', error.message);
+        logger.error(`[Settings] Encryption error: ${error.message}`);
         throw new Error('Failed to encrypt data. Check ENCRYPTION_KEY configuration.', { cause: error });
     }
 };
 
+// Dual-read decryptor: supports modern AES-256-GCM ("gcm:iv:tag:ct") and legacy AES-256-CBC ("iv:ct")
 const decrypt = (text) => {
-    if (!text) return '';
+    if (!text || typeof text !== 'string') return '';
     try {
-        // Create a 32-byte buffer from the key (ensures correct length)
-        const keyBuffer = Buffer.alloc(32);
-        Buffer.from(ENCRYPTION_KEY, 'utf8').copy(keyBuffer);
+        const keyBuffer = getKeyBuffer();
 
+        if (text.startsWith(GCM_PREFIX)) {
+            const parts = text.slice(GCM_PREFIX.length).split(':');
+            if (parts.length !== 3) {
+                throw new Error('Malformed AES-256-GCM ciphertext');
+            }
+            const [ivHex, tagHex, ctHex] = parts;
+            const iv = Buffer.from(ivHex, 'hex');
+            const authTag = Buffer.from(tagHex, 'hex');
+            const encryptedText = Buffer.from(ctHex, 'hex');
+            const decipher = crypto.createDecipheriv('aes-256-gcm', keyBuffer, iv, {
+                authTagLength: GCM_AUTH_TAG_LENGTH,
+            });
+            decipher.setAuthTag(authTag);
+            const decrypted = Buffer.concat([decipher.update(encryptedText), decipher.final()]);
+            return decrypted.toString('utf8');
+        }
+
+        // Legacy AES-256-CBC fallback ("<16-byte-iv-hex>:<ciphertext-hex>")
         const textParts = text.split(':');
         const iv = Buffer.from(textParts.shift(), 'hex');
         const encryptedText = Buffer.from(textParts.join(':'), 'hex');
         const decipher = crypto.createDecipheriv('aes-256-cbc', keyBuffer, iv);
-        let decrypted = decipher.update(encryptedText);
-        decrypted = Buffer.concat([decrypted, decipher.final()]);
+        const decrypted = Buffer.concat([decipher.update(encryptedText), decipher.final()]);
         return decrypted.toString('utf8');
     } catch (error) {
-        console.error('Decryption error:', error.message);
+        logger.error(`[Settings] Decryption error: ${error.message}`);
         return '';
     }
 };
@@ -132,5 +173,6 @@ settingsSchema.methods.getDecryptedPassword = function () {
 
 const Settings = mongoose.model('Settings', settingsSchema);
 
+export const encryptEmailPassword = encrypt;
 export const decryptEmailPassword = decrypt;
 export default Settings;

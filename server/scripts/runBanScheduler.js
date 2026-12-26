@@ -1,3 +1,4 @@
+import '../config/env.js';
 import connectDB from '../config/db.js';
 import { connectRedis, disconnectRedis } from '../config/redis.js';
 import { processExpiredBans, processScheduledChangelogs } from '../services/banScheduler.js';
@@ -8,7 +9,7 @@ import mongoose from 'mongoose';
 const run = async () => {
   logger.info('[CronJob] Running Ban Expiry, Subscription Expiry & Changelog Publisher...');
   try {
-    await connectDB();
+    await connectDB(0, { maxPoolSize: 5, minPoolSize: 1 });
     await connectRedis();
     await processExpiredBans();
     await processScheduledChangelogs();

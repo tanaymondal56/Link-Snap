@@ -22,6 +22,77 @@ patches:
         path: /spec/strategy
         value:
           type: Recreate
+  # Patch linksnap-config for beta domain & WebAuthn origin so beta never emits production URLs
+  - target:
+      kind: ConfigMap
+      name: linksnap-config
+    patch: |-
+      - op: replace
+        path: /data/DOMAIN
+        value: "beta.lksnp.qzz.io"
+      - op: replace
+        path: /data/BASE_URL
+        value: "https://beta.lksnp.qzz.io"
+      - op: replace
+        path: /data/CLIENT_URL
+        value: "https://beta.lksnp.qzz.io"
+      - op: replace
+        path: /data/WEBAUTHN_RP_ID
+        value: "beta.lksnp.qzz.io"
+      - op: replace
+        path: /data/WEBAUTHN_ORIGIN
+        value: "https://beta.lksnp.qzz.io"
+      - op: add
+        path: /data/ENVIRONMENT
+        value: "beta"
+  # Suspend beta CronJobs so beta does not collide with production scheduled sweeps
+  - target:
+      kind: CronJob
+      name: linksnap-ban-scheduler
+    patch: |-
+      - op: add
+        path: /spec/suspend
+        value: true
+  - target:
+      kind: CronJob
+      name: linksnap-safe-browsing-scan
+    patch: |-
+      - op: add
+        path: /spec/suspend
+        value: true
+  # Right-size beta HPA & tunnel on shared OCI cluster
+  - target:
+      kind: HorizontalPodAutoscaler
+      name: linksnap-backend-hpa
+    patch: |-
+      - op: replace
+        path: /spec/minReplicas
+        value: 1
+      - op: replace
+        path: /spec/maxReplicas
+        value: 2
+  - target:
+      kind: Deployment
+      name: cloudflared-tunnel
+    patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 1
+  # Avoid AllowedDisruptions=0 (blocks kubectl drain on OCI upgrades) when beta runs 1 replica
+  - target:
+      kind: PodDisruptionBudget
+      name: linksnap-backend-pdb
+    patch: |-
+      - op: replace
+        path: /spec/minAvailable
+        value: 0
+  - target:
+      kind: PodDisruptionBudget
+      name: cloudflared-tunnel-pdb
+    patch: |-
+      - op: replace
+        path: /spec/minAvailable
+        value: 0
 # WHY Recreate IN BETA (intentional downtime — do not "fix" back to RollingUpdate):
 # Beta pods share dev/beta Redis and Cosmos state. Running old and new app versions
 # concurrently during a rolling update caused mixed-schema writes and confusing

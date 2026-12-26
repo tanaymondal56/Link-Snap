@@ -5,8 +5,8 @@ resources:
   - ../../base
   - namespace.yaml
 
-# Images are the stable production repos — tags are set imperatively via
-# `kubectl set image` in the CI/CD pipeline for immutable SHA pinning.
+# Images are the stable production repos — tags are pinned per commit via
+# `kustomize edit set image` + `kustomize build | kubectl apply -f -` in CI/CD.
 # Kustomize apply here manages all infra (redis, network policies, limits, etc.)
 images:
   - name: tanaymondal/linksnap-backend

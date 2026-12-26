@@ -32,6 +32,24 @@ export const optionalAuth = async (req, res, next) => {
     
     try {
       const decoded = jwt.verify(token, process.env.JWT_ACCESS_SECRET, { algorithms: ['HS256'] });
+
+      // Reject scoped non-access tokens (e.g. ban-appeal tokens)
+      if (decoded.type === 'appeal' || (decoded.aud && decoded.aud !== 'link-snap-client')) {
+        req.user = null;
+        return next();
+      }
+
+      // Enforce DBSC session cookie binding when present/enforced (matches authMiddleware.js)
+      if (decoded.dbscSessionId) {
+        const rawClientSessionId = req.cookies?.['__Secure-session'] || req.cookies?.['__Host-session'] || req.cookies?.['dbsc_session'] || req.headers['sec-secure-session-id'] || req.headers['sec-session-id'];
+        const clientSessionId = typeof rawClientSessionId === 'string' ? rawClientSessionId.replace(/^["']|["']$/g, '').trim() : rawClientSessionId;
+        const cleanDecodedId = typeof decoded.dbscSessionId === 'string' ? decoded.dbscSessionId.replace(/^["']|["']$/g, '').trim() : decoded.dbscSessionId;
+        if ((decoded.dbscEnforced === true && (!clientSessionId || clientSessionId !== cleanDecodedId)) ||
+            (clientSessionId && clientSessionId !== cleanDecodedId)) {
+          req.user = null;
+          return next();
+        }
+      }
       
       // MasterAdmin support — matches logic in authMiddleware.js
       if (decoded.type === 'master' || decoded.role === 'master_admin') {

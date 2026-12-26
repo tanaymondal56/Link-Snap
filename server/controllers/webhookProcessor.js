@@ -15,6 +15,7 @@ import SubscriptionAuditLog from '../models/SubscriptionAuditLog.js';
 import logger from '../utils/logger.js';
 import NotificationService from '../services/notificationService.js';
 import { invalidateUserAnalyticsCache } from './analyticsController.js';
+import { invalidateSubscriptionCache } from '../services/cacheService.js';
 import { redisDel } from '../config/redis.js';
 
 /**
@@ -47,16 +48,22 @@ export const processWebhookJob = async (jobData) => {
             signature: 'enqueued_valid',
           }
         },
-        { upsert: true, returnDocument: 'before', rawResult: true }
+        { upsert: true, returnDocument: 'before', includeResultMetadata: true }
       );
 
       // If it existed (value is not null)
-      if (claimResult.value) {
+      if (claimResult?.value) {
         if (claimResult.value.status === 'processed') {
           logger.info(`[Webhook] Duplicate event ${webhookId} already processed.`);
           return;
         }
-        // It was pending or failed. We are retrying it.
+        // Guard concurrent in-flight duplicate deliveries (reclaim only if pending lease is stale > 5m)
+        const lastUpdatedMs = claimResult.value.updatedAt ? new Date(claimResult.value.updatedAt).getTime() : 0;
+        if (claimResult.value.status === 'pending' && Date.now() - lastUpdatedMs < 5 * 60 * 1000) {
+          logger.info(`[Webhook] Event ${webhookId} is already in-flight.`);
+          return;
+        }
+        // It was failed or stale-pending. Reclaim it.
         await WebhookEvent.updateOne({ remoteId: webhookId }, { $set: { status: 'pending' } });
       }
 
@@ -181,6 +188,12 @@ export const processWebhookJob = async (jobData) => {
         {
           const wasOnTrial = user.subscription?.status === 'on_trial';
 
+          const periodStartDate = attributes.created_at ? new Date(attributes.created_at) : new Date();
+          const rawPeriodEnd = attributes.renews_at || attributes.ends_at;
+          const periodEndDate = cycle === 'one_time'
+            ? new Date(new Date(periodStartDate).setMonth(periodStartDate.getMonth() + 1))
+            : (rawPeriodEnd ? new Date(rawPeriodEnd) : new Date(new Date(periodStartDate).setMonth(periodStartDate.getMonth() + (cycle === 'yearly' ? 12 : 1))));
+
           Object.assign(setQuery, {
               'subscription.gateway': 'lemonsqueezy',
               'subscription.customerId': attributes.customer_id?.toString(),
@@ -189,10 +202,8 @@ export const processWebhookJob = async (jobData) => {
               'subscription.tier': tier !== 'free' ? tier : (user.subscription?.tier || 'free'),
               'subscription.billingCycle': cycle,
               'subscription.status': attributes.status === 'paid' ? 'active' : (attributes.status || 'active'),
-              'subscription.currentPeriodStart': new Date(attributes.created_at),
-              'subscription.currentPeriodEnd': cycle === 'one_time' 
-                  ? new Date(new Date(attributes.created_at).setMonth(new Date(attributes.created_at).getMonth() + 1))
-                  : new Date(attributes.renews_at || attributes.ends_at),
+              'subscription.currentPeriodStart': periodStartDate,
+              'subscription.currentPeriodEnd': periodEndDate,
               'subscription.updatePaymentUrl': attributes.urls?.update_payment_method,
               'subscription.customerPortalUrl': attributes.urls?.customer_portal,
               'subscription.cancelledAt': null,
@@ -281,12 +292,15 @@ export const processWebhookJob = async (jobData) => {
         return;
     }
     
-    // Invalidate analytics and user cache if tier changed
+    // Invalidate analytics, user, usage, and subscription caches immediately
     const newTier = setQuery['subscription.tier'];
     if (newTier && previousSubscription.tier !== newTier) {
         await invalidateUserAnalyticsCache(user._id);
     }
-    await redisDel(`ls:user:${user._id}`);
+    await Promise.all([
+      invalidateSubscriptionCache(user._id).catch(() => {}),
+      redisDel(`ls:user:${user._id}`, `ls:usage:${user._id}`).catch(() => {}),
+    ]);
     
     // Map event names to audit actions
     const actionMap = {

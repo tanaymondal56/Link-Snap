@@ -15,6 +15,7 @@
 
 import logger from '../utils/logger.js';
 import { isBotRequest } from '../utils/botDetector.js';
+import { safeCompare } from '../utils/cryptoUtils.js';
 
 // Paths that bypass frontend verification (strictly scoped)
 const EXEMPT_PATHS = [
@@ -70,10 +71,11 @@ const isAllowedFrontendOrigin = (urlOrHost) => {
  * Frontend Gate Middleware
  */
 export const frontendGate = (req, res, next) => {
-    const path = req.path;
+    const path = req.path || '';
+    const fullPath = (req.originalUrl || path).split('?')[0];
 
-    // 1. Check explicitly exempted infrastructure routes
-    if (EXEMPT_PATHS.some(regex => regex.test(path))) {
+    // 1. Check explicitly exempted infrastructure routes against fullPath (since mounted at /api strips prefix from req.path)
+    if (EXEMPT_PATHS.some(regex => regex.test(fullPath) || regex.test(path))) {
         return next();
     }
 
@@ -117,12 +119,25 @@ export const frontendGate = (req, res, next) => {
     }
 
     // 5. Gateway / BFF Proxy Verification
-    // In production, all API traffic routes through Cloudflare Pages BFF proxy (cf-pages/functions/api/[[path]].js).
-    // Verified via Cloudflare Access Service Token, X-LinkSnap-BFF signature, or internal BFF_SECRET.
-    const isFromBffProxy =
-        req.headers['x-linksnap-bff'] === 'true' ||
-        (process.env.BFF_SECRET && req.headers['x-linksnap-bff-secret'] === process.env.BFF_SECRET) ||
-        Boolean(req.headers['cf-access-client-id']);
+    // In production, BFF requests route through Cloudflare Pages -> CF Access -> cloudflared.
+    // Only trust non-spoofable signals: CF Access JWT assertion (stamped by CF Access at edge),
+    // constant-time verified BFF_SECRET, or verified CF Access service token pair.
+    const cfAccessClientId = process.env.CF_ACCESS_CLIENT_ID || process.env.CF_CLIENT_ID;
+    const cfAccessClientSecret = process.env.CF_ACCESS_CLIENT_SECRET || process.env.CF_CLIENT_SECRET;
+    const hasValidCfServiceToken = Boolean(
+        cfAccessClientId &&
+        cfAccessClientSecret &&
+        safeCompare(req.headers['cf-access-client-id'], cfAccessClientId) &&
+        safeCompare(req.headers['cf-access-client-secret'], cfAccessClientSecret)
+    );
+    const hasValidBffSecret = Boolean(
+        process.env.BFF_SECRET &&
+        safeCompare(req.headers['x-linksnap-bff-secret'], process.env.BFF_SECRET)
+    );
+    const hasCfAccessJwt = typeof req.headers['cf-access-jwt-assertion'] === 'string' &&
+        req.headers['cf-access-jwt-assertion'].length > 0;
+
+    const isFromBffProxy = hasCfAccessJwt || hasValidBffSecret || hasValidCfServiceToken;
     const isFromFrontendClient = req.headers['x-linksnap-client'] === 'web-app';
 
     // State-changing routes (creating links, auth, account modification) MANDATE verified frontend origin

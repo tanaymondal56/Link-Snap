@@ -2,6 +2,7 @@ import jwt from 'jsonwebtoken';
 import User from '../models/User.js';
 import MasterAdmin from '../models/MasterAdmin.js';
 import { redisGet, redisSet, getRedisClient } from '../config/redis.js';
+import logger from '../utils/logger.js';
 
 const protect = async (req, res, next) => {
   let token;
@@ -18,6 +19,10 @@ const protect = async (req, res, next) => {
   if (token) {
     try {
       const decoded = jwt.verify(token, process.env.JWT_ACCESS_SECRET, { algorithms: ['HS256'] });
+      if (decoded.type === 'appeal' || (decoded.aud && decoded.aud !== 'link-snap-client')) {
+        res.status(401);
+        throw new Error('Not authorized, invalid token scope');
+      }
       req.jwtDecoded = decoded;
 
       // DBSC & Session Cookie Integrity Check.
@@ -112,7 +117,7 @@ const protect = async (req, res, next) => {
       }
 
       if (error.message !== 'DBSC Binding Failed: Session cookie mismatch or missing') {
-        console.error('🔐 Auth Error:', error.message);
+        logger.warn(`[Auth] Token verification failed: ${error.message}`);
       }
       
       // Check if response already sent (for ban case)

@@ -68,10 +68,13 @@ redeemCodeSchema.index({ 'usedBy.user': 1 });
 
 // Static method to legally redeem a code (Atomic)
 redeemCodeSchema.statics.redeem = async function(code, userId, snapId) {
+  const normalizedCode = String(code || '').trim().toUpperCase();
   const updatedCode = await this.findOneAndUpdate(
     {
-      code: code,
+      code: normalizedCode,
       isActive: true,
+      // Atomic duplicate-user guard: prevent the same user from redeeming a multi-use code twice
+      'usedBy.user': { $ne: userId },
       // Atomic check: usedCount must be less than maxUses
       $expr: { $lt: ["$usedCount", "$maxUses"] },
       // Atomic check: not expired (if expiresAt is set)
@@ -95,10 +98,13 @@ redeemCodeSchema.statics.redeem = async function(code, userId, snapId) {
 
   if (!updatedCode) {
     // Determine why it failed (for better error messages)
-    const codeDoc = await this.findOne({ code });
+    const codeDoc = await this.findOne({ code: normalizedCode });
     if (!codeDoc) throw new Error('Invalid code');
     if (!codeDoc.isActive) throw new Error('Code is inactive');
     if (codeDoc.expiresAt && new Date(codeDoc.expiresAt) < new Date()) throw new Error('Code has expired');
+    if (userId && codeDoc.usedBy?.some(u => u.user?.toString() === userId.toString())) {
+      throw new Error('You have already used this code');
+    }
     if (codeDoc.usedCount >= codeDoc.maxUses) throw new Error('Code fully redeemed');
     
     throw new Error('Redemption failed');

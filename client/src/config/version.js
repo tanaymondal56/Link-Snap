@@ -90,6 +90,7 @@ const fetchVersionFromAPI = async () => {
     try {
         const response = await fetch(getVersionApiUrl(), {
             method: 'GET',
+            credentials: 'include',
             headers: {
                 'Accept': 'application/json'
             },

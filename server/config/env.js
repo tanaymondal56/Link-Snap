@@ -97,14 +97,17 @@ const validateEnvVars = () => {
     }
   }
 
-  // Validate ENCRYPTION_KEY is exactly 32 bytes if provided.
+  // Validate ENCRYPTION_KEY is exactly 32 UTF-8 bytes if provided.
   // Missing ENCRYPTION_KEY is fatal in production — without it SMTP credentials
-  // would silently fall back to a hardcoded key (Settings.js), exposing mail
-  // passwords on any DB leak.
-  if (process.env.ENCRYPTION_KEY && process.env.ENCRYPTION_KEY.length !== 32) {
-    console.error(`❌ [ENV ERROR] ENCRYPTION_KEY must be exactly 32 characters (got ${process.env.ENCRYPTION_KEY.length})`);
-    if (process.env.NODE_ENV === 'production') {
-      process.exit(1);
+  // could not be safely encrypted at rest.
+  if (process.env.ENCRYPTION_KEY) {
+    const trimmedKey = process.env.ENCRYPTION_KEY.trim();
+    const keyByteLength = Buffer.byteLength(trimmedKey, 'utf8');
+    if (keyByteLength !== 32) {
+      console.error(`❌ [ENV ERROR] ENCRYPTION_KEY must be exactly 32 UTF-8 bytes (got ${keyByteLength} bytes)`);
+      if (process.env.NODE_ENV === 'production') {
+        process.exit(1);
+      }
     }
   }
 

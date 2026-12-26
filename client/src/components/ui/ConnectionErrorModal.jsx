@@ -14,21 +14,13 @@ export const ConnectionErrorModal = () => {
     if (isChecking) return false;
     setIsChecking(true);
     try {
-      // Lightweight probe with cache busting and short timeout
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 3500);
-
-      // Probe /api/health with cache-busting timestamp
+      // Probe /api/health exclusively with fresh AbortSignal.timeout per retry
+      // (avoid falling back to cached '/' HTML which falsely signals recovery while API is down)
       const res = await fetch(`/api/health?_t=${Date.now()}`, {
         method: 'HEAD',
         cache: 'no-store',
-        signal: controller.signal,
-      }).catch(async () => {
-        // Fallback probe to app root
-        return fetch(`/?_t=${Date.now()}`, { method: 'HEAD', cache: 'no-store', signal: controller.signal });
+        signal: AbortSignal.timeout(5000),
       });
-
-      clearTimeout(timeoutId);
 
       if (res && res.ok) {
         // Connection recovered!

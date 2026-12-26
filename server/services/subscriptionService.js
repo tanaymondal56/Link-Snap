@@ -1,7 +1,7 @@
 import User from '../models/User.js';
 import SubscriptionAuditLog from '../models/SubscriptionAuditLog.js';
 import logger from '../utils/logger.js';
-import { redisDel } from '../config/redis.js';
+import { invalidateUserCaches } from './cacheService.js';
 
 export const TIERS = {
   free: {
@@ -303,8 +303,8 @@ export const processExpiredSubscriptions = async () => {
     const graceDays = parseInt(process.env.SUBSCRIPTION_GRACE_PERIOD_DAYS) || 7;
     const pastDueGraceMs = graceDays * 24 * 60 * 60 * 1000;
     
-    // Find all expired subscriptions across different statuses (instant expiry for test subscriptions)
-    const expiredUsers = await User.find({
+    // Stream expired subscriptions with a lean cursor so memory stays bounded inside 180MB CronJob heap
+    const expiredCursor = User.find({
       $or: [
         {
           'subscription.status': 'active',
@@ -323,11 +323,14 @@ export const processExpiredSubscriptions = async () => {
         { 'subscription.status': 'past_due', 'subscription.currentPeriodEnd': { $lt: new Date(now - pastDueGraceMs) } },
         { 'subscription.status': { $in: ['cancelled', 'paused'] }, 'subscription.currentPeriodEnd': { $lt: new Date(now) } }
       ]
-    });
+    })
+      .select('_id email snapId username subscription __v')
+      .lean()
+      .cursor({ batchSize: 100 });
 
     let totalModified = 0;
 
-    for (const user of expiredUsers) {
+    for await (const user of expiredCursor) {
       const previousTier = user.subscription.tier;
       const previousStatus = user.subscription.status;
       
@@ -364,7 +367,10 @@ export const processExpiredSubscriptions = async () => {
           }
         }).catch(auditErr => logger.error(`[Subscription Expiry Audit Log Error] ${auditErr.message}`));
         
-        await redisDel(`ls:user:${user._id}`).catch(() => {});
+        await invalidateUserCaches(user._id, {
+          username: user.username,
+          email: user.email,
+        }).catch(() => {});
         
         totalModified++;
       } catch (err) {

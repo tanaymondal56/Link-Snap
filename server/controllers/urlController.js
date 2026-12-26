@@ -1,23 +1,25 @@
+import mongoose from 'mongoose';
 import Url from '../models/Url.js';
 import User from '../models/User.js';
 import { z } from 'zod';
 import bcrypt from 'bcryptjs';
-import { invalidateCache, getSubscriptionCache } from '../services/cacheService.js';
+import { invalidateCache, getSubscriptionCache, setSubscriptionCache } from '../services/cacheService.js';
 import { isReservedWord } from '../config/reservedWords.js';
 import { isValidUrl } from '../utils/regexUtils.js';
-import { incrementLinkUsage } from '../middleware/subscriptionMiddleware.js';
+import { incrementLinkUsage, checkAndIncrementClickUsage } from '../middleware/subscriptionMiddleware.js';
 import { hasFeature, getUpgradeMessage } from '../services/subscriptionService.js';
 import { getDeviceRedirectUrl } from '../services/deviceDetector.js';
 import { trackVisit } from '../services/analyticsService.js';
 import { getSettings } from '../utils/getSettings.js';
-import { checkUrlsSafety } from '../services/safeBrowsingService.js';
-import { getTimeBasedDestination } from '../services/timeService.js';
+import { checkUrlsSafety, isMaliciousStatus } from '../services/safeBrowsingService.js';
+import { getTimeBasedDestination, isLinkActive } from '../services/timeService.js';
 import NotificationService from '../services/notificationService.js';
 import logger from '../utils/logger.js';
 import { invalidateAnalyticsCache } from './analyticsController.js';
 import { bloomAdd } from '../services/bloomFilterService.js';
 import { queueClickIncrement } from '../services/clickStatsService.js';
 import { getPreviewUnlockToken } from '../utils/urlSecurity.js';
+import { isInternalDomain } from './redirectController.js';
 
 // Extract domain from URL (safe - no network request)
 const extractDomain = (url) => {
@@ -40,15 +42,17 @@ const normalizeUrl = (input) => {
     return trimmed;
 };
 
-// Check if URL points to our own domain (circular redirect prevention)
+// Check if URL points to our own domain (circular redirect prevention — port-aware)
 const isCircularRedirect = (url) => {
     try {
         const targetHost = new URL(url).hostname.toLowerCase();
-        const ownHost = (process.env.CLIENT_URL || process.env.BASE_URL || 'localhost')
-            .replace(/^https?:\/\//, '')
-            .replace(/\/.*$/, '')
-            .toLowerCase();
-        return targetHost === ownHost || targetHost.endsWith(`.${ownHost}`);
+        if (isInternalDomain(targetHost)) {
+            return true;
+        }
+        const ownRaw = process.env.CLIENT_URL || process.env.BASE_URL || '';
+        if (!ownRaw) return false;
+        const ownHost = (/^https?:\/\//i.test(ownRaw) ? new URL(ownRaw).hostname : ownRaw.split('/')[0].split(':')[0]).toLowerCase();
+        return Boolean(ownHost) && (targetHost === ownHost || targetHost.endsWith(`.${ownHost}`));
     } catch {
         return false;
     }
@@ -137,7 +141,7 @@ const createShortUrl = async (req, res, next) => {
         const result = createUrlSchema.safeParse(req.body);
         if (!result.success) {
             res.status(400);
-            const errorMessage = result.error?.errors?.[0]?.message || 'Invalid request data';
+            const errorMessage = result.error?.issues?.[0]?.message || 'Invalid request data';
             throw new Error(errorMessage);
         }
 
@@ -364,7 +368,7 @@ const createShortUrl = async (req, res, next) => {
 
         // Send aggregated notification to admins
         if (userId) {
-            NotificationService.linkCreated(userId, newUrl._id, newUrl.shortUrl).catch(err => {
+            NotificationService.linkCreated(userId, newUrl._id, newUrl.shortId).catch(err => {
                 logger.error(`[URL] Failed to send link created notification: ${err.message}`);
             });
         }
@@ -446,6 +450,11 @@ const getMyLinks = async (req, res, next) => {
 // @access  Private
 const deleteUrl = async (req, res, next) => {
     try {
+        if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+            res.status(400);
+            throw new Error('Invalid URL ID');
+        }
+
         const url = await Url.findById(req.params.id);
 
         if (!url) {
@@ -453,7 +462,7 @@ const deleteUrl = async (req, res, next) => {
             throw new Error('URL not found');
         }
 
-        if (url.createdBy.toString() !== req.user._id.toString()) {
+        if (!url.createdBy || url.createdBy.toString() !== req.user._id.toString()) {
             res.status(403);
             throw new Error('Not authorized to delete this link');
         }
@@ -598,6 +607,11 @@ const updateUrlSchema = z.object({
 // @access  Private
 const updateUrl = async (req, res, next) => {
     try {
+        if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+            res.status(400);
+            throw new Error('Invalid URL ID');
+        }
+
         const url = await Url.findById(req.params.id);
 
         if (!url) {
@@ -605,7 +619,7 @@ const updateUrl = async (req, res, next) => {
             throw new Error('URL not found');
         }
 
-        if (url.createdBy.toString() !== req.user._id.toString()) {
+        if (!url.createdBy || url.createdBy.toString() !== req.user._id.toString()) {
             res.status(403);
             throw new Error('Not authorized to update this link');
         }
@@ -636,7 +650,7 @@ const updateUrl = async (req, res, next) => {
         const result = updateUrlSchema.safeParse(req.body);
         if (!result.success) {
             res.status(400);
-            const errorMessage = result.error?.errors?.[0]?.message || 'Invalid request data';
+            const errorMessage = result.error?.issues?.[0]?.message || 'Invalid request data';
             throw new Error(errorMessage);
         }
 
@@ -678,6 +692,10 @@ const updateUrl = async (req, res, next) => {
 
         // Update other fields if provided
         if (originalUrl) {
+            if (isCircularRedirect(originalUrl)) {
+                res.status(400);
+                throw new Error('You cannot shorten a URL that points to this service (Infinite Loop Prevention)');
+            }
             updateFields.originalUrl = originalUrl;
             
             // Security: Reset safety status to trigger re-check
@@ -883,10 +901,16 @@ const updateUrl = async (req, res, next) => {
                         });
                         await invalidateCache(url.shortId);
                         if (url.customAlias) await invalidateCache(url.customAlias);
+                        if (updatedUrl?.customAlias && updatedUrl.customAlias !== url.customAlias) {
+                            await invalidateCache(updatedUrl.customAlias);
+                        }
                     } else {
                         await Url.findByIdAndUpdate(url._id, { safetyStatus: 'unchecked' });
                         await invalidateCache(url.shortId);
                         if (url.customAlias) await invalidateCache(url.customAlias);
+                        if (updatedUrl?.customAlias && updatedUrl.customAlias !== url.customAlias) {
+                            await invalidateCache(updatedUrl.customAlias);
+                        }
                     }
                 } catch (err) {
                     console.error('[SafeBrowsing] Update check failed:', err.message);
@@ -926,10 +950,37 @@ const verifyLinkPassword = async (req, res, next) => {
             throw new Error('This link is not password protected');
         }
 
+        // Check if link is deactivated
+        if (!url.isActive) {
+            res.status(410);
+            throw new Error('This link has been deactivated');
+        }
+
+        // Check if owner is banned and has links disabled on ban
+        if (url.createdBy) {
+            const ownerStatus = await User.findById(url.createdBy).select('isActive disableLinksOnBan').lean();
+            if (ownerStatus && !ownerStatus.isActive && ownerStatus.disableLinksOnBan) {
+                res.status(410);
+                throw new Error('This link is no longer available');
+            }
+        }
+
+        // Check if link is scheduled for future activation
+        if (url.activeStartTime && !isLinkActive(url.activeStartTime)) {
+            res.status(403);
+            throw new Error('This link is not active yet');
+        }
+
         // Check if link has expired
         if (url.expiresAt && new Date() > new Date(url.expiresAt)) {
             res.status(410);
             throw new Error('This link has expired');
+        }
+
+        // Check Safe Browsing malicious status (unless previewing safety page)
+        if (!preview && isMaliciousStatus(url.safetyStatus)) {
+            res.status(403);
+            throw new Error('This link has been flagged as unsafe and blocked');
         }
 
         // Verify password
@@ -962,16 +1013,32 @@ const verifyLinkPassword = async (req, res, next) => {
             });
         }
 
+        // Enforce owner's monthly click quota before serving redirect destination
+        if (url.createdBy) {
+            const usageCheck = await checkAndIncrementClickUsage(url.createdBy);
+            if (!usageCheck.allowed) {
+                return res.status(403).json({
+                    message: 'This link has reached its monthly click limit.',
+                    limitReached: true,
+                });
+            }
+        }
+
         // Password correct (Redirect flow) - increment clicks and track visit
         queueClickIncrement(url._id.toString());
 
-        // Check Time-Based Redirect first (Pro feature)
-        // Import getTimeBasedDestination at top if not already
+        // Check Time-Based Redirect first (Pro feature) with DB fallback on subscription cache miss
         let finalTargetUrl = null;
         if (url.timeRedirects?.enabled && url.createdBy) {
-            // Check if owner has time_redirects feature using cache instead of DB
-            const owner = await getSubscriptionCache(url.createdBy.toString());
-            if (owner && (owner.role === 'admin' || hasFeature(owner, 'time_redirects'))) {
+            let owner = await getSubscriptionCache(url.createdBy.toString());
+            if (!owner) {
+                const dbOwner = await User.findById(url.createdBy).select('subscription role').lean();
+                if (dbOwner) {
+                    owner = { subscription: dbOwner.subscription, role: dbOwner.role };
+                    await setSubscriptionCache(url.createdBy.toString(), owner);
+                }
+            }
+            if (owner && (owner.role === 'admin' || owner.role === 'master_admin' || hasFeature(owner, 'time_redirects'))) {
                 const timeDestination = getTimeBasedDestination(url.timeRedirects);
                 if (timeDestination) {
                     finalTargetUrl = timeDestination;

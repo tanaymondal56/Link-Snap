@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { useSearchParams, useParams, useNavigate, useLocation, Link } from 'react-router';
 import { useAuth } from '../context/AuthContext';
 import api from '../api/axios';
@@ -14,14 +14,16 @@ const RedeemPage = () => {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const location = useLocation();
-  const { user, loading } = useAuth();
+  const { user, loading, refreshUser } = useAuth();
   
-  const initialCode = (pathCode || searchParams.get('code') || '').toUpperCase();
-  const [code, setCode] = useState(initialCode);
-  const [shouldAutoCheck, setShouldAutoCheck] = useState(!!initialCode);
+  const urlCode = (pathCode || searchParams.get('code') || '').toUpperCase();
+  const [code, setCode] = useState(urlCode);
+  const [shouldAutoCheck, setShouldAutoCheck] = useState(!!urlCode);
   const [validationData, setValidationData] = useState(null);
   const [status, setStatus] = useState('idle'); // idle, validating, valid, invalid, redeeming, success
   const [error, setError] = useState(null);
+  const lastUrlCodeRef = useRef('');
+  const redirectTimerRef = useRef(null);
 
   // Auto-validate on load if user is logged in and code exists
   const validateCode = useCallback(async (codeToValidate) => {
@@ -54,42 +56,54 @@ const RedeemPage = () => {
   };
 
   useEffect(() => {
-    if (user && shouldAutoCheck && status === 'idle') {
-      const targetCode = pathCode || searchParams.get('code');
-      if (targetCode) {
-        validateCode(targetCode);
+    if (!urlCode) return;
+    if (lastUrlCodeRef.current !== urlCode) {
+      lastUrlCodeRef.current = urlCode;
+      setCode(urlCode);
+      if (user) {
+        setShouldAutoCheck(false);
+        validateCode(urlCode);
+      } else {
+        setShouldAutoCheck(true);
       }
+    } else if (user && shouldAutoCheck && status === 'idle') {
       setShouldAutoCheck(false);
+      validateCode(urlCode);
     }
-  }, [user, shouldAutoCheck, searchParams, pathCode, status, validateCode]);
+  }, [urlCode, user, shouldAutoCheck, status, validateCode]);
 
   useEffect(() => {
-    const activeCode = (pathCode || searchParams.get('code') || '').toUpperCase();
-    if (activeCode && activeCode !== code) {
-      setCode(activeCode);
-      if (user) {
-        validateCode(activeCode);
+    return () => {
+      if (redirectTimerRef.current) {
+        clearTimeout(redirectTimerRef.current);
       }
-    }
-  }, [pathCode, searchParams, user, validateCode, code]);
+    };
+  }, []);
 
-    const handleRedeem = async () => {
+  const handleRedeem = async () => {
     setStatus('redeeming');
     try {
       const { data } = await api.post('/subscription/redeem', { code });
       // Update validationData with success action to use in UI
       setValidationData({ ...validationData, action: data.action });
       setStatus('success');
-      
-      confetti({
-        particleCount: 150,
-        spread: 70,
-        origin: { y: 0.6 },
-        colors: ['#3b82f6', '#8b5cf6', '#ec4899']
-      });
+
+      // Refresh auth context immediately so new tier is active across the SPA
+      if (typeof refreshUser === 'function') {
+        await refreshUser(true);
+      }
+
+      if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        confetti({
+          particleCount: 150,
+          spread: 70,
+          origin: { y: 0.6 },
+          colors: ['#3b82f6', '#8b5cf6', '#ec4899']
+        });
+      }
 
       // Delay redirect to let user see success
-      setTimeout(() => {
+      redirectTimerRef.current = setTimeout(() => {
         navigate('/dashboard/settings?tab=subscription&redeem=success');
       }, 2000);
 

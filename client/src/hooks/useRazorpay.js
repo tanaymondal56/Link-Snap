@@ -3,7 +3,7 @@ import api from '../api/axios';
 
 const CHECKOUT_SCRIPT_URL = 'https://checkout.razorpay.com/v1/checkout.js';
 
-// Module-level singleton flag — script should never be removed once loaded
+// Module-level singleton promise — cleared on failure so transient network errors don't permanently brick checkout
 let scriptLoadPromise = null;
 const loadCheckoutScript = () => {
   if (scriptLoadPromise) return scriptLoadPromise;
@@ -13,15 +13,23 @@ const loadCheckoutScript = () => {
     const existing = document.querySelector(`script[src="${CHECKOUT_SCRIPT_URL}"]`);
     if (existing) {
       // Script tag exists but may still be loading
-      existing.onload = resolve;
-      existing.onerror = reject;
+      existing.addEventListener('load', () => resolve(), { once: true });
+      existing.addEventListener('error', () => {
+        scriptLoadPromise = null;
+        existing.remove();
+        reject(new Error('Failed to load Razorpay checkout script'));
+      }, { once: true });
       return;
     }
     const script = document.createElement('script');
     script.src = CHECKOUT_SCRIPT_URL;
     script.async = true;
     script.onload = resolve;
-    script.onerror = () => reject(new Error('Failed to load Razorpay checkout script'));
+    script.onerror = () => {
+      scriptLoadPromise = null;
+      script.remove();
+      reject(new Error('Failed to load Razorpay checkout script'));
+    };
     document.body.appendChild(script);
   });
   return scriptLoadPromise;
@@ -64,11 +72,13 @@ export const useRazorpay = () => {
 
       const isSub = payTarget.type === 'subscription';
 
+      const tierLabel = tier ? `${tier.charAt(0).toUpperCase()}${tier.slice(1)} Plan` : 'Pro Plan';
+
       // Step 2: Open Razorpay modal
       const options = {
         key:       payTarget.keyId,
         name:      'Link Snap',
-        description: `Pro Plan — ${interval === 'monthly' ? 'Monthly' : interval === 'yearly' ? 'Yearly' : 'One-time'}`,
+        description: `${tierLabel} — ${interval === 'monthly' ? 'Monthly' : interval === 'yearly' ? 'Yearly' : 'One-time'}`,
         prefill: {
           name:  userName  || '',
           email: userEmail || '',

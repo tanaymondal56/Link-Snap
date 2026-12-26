@@ -57,14 +57,23 @@ export const mongoSanitize = (req, res, next) => {
         req.body = sanitize(req.body);
     }
 
-    // Sanitize req.query
+    // Sanitize req.query (Express 5 defines req.query as a prototype getter that
+    // returns a fresh object on every read, so in-place mutation is discarded).
     if (req.query) {
         const sanitizedQuery = sanitize(req.query);
-        // req.query is a getter in some contexts, so we must mutate the object in place
-        for (const key in req.query) {
-            delete req.query[key];
+        try {
+            Object.defineProperty(req, 'query', {
+                value: sanitizedQuery,
+                writable: true,
+                enumerable: true,
+                configurable: true,
+            });
+        } catch {
+            for (const key in req.query) {
+                delete req.query[key];
+            }
+            Object.assign(req.query, sanitizedQuery);
         }
-        Object.assign(req.query, sanitizedQuery);
     }
 
     // Sanitize req.params

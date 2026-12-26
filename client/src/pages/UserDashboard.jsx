@@ -107,6 +107,7 @@ const UserDashboard = () => {
       (link) =>
         link.originalUrl.toLowerCase().includes(lowerSearch) ||
         link.shortId.toLowerCase().includes(lowerSearch) ||
+        (link.customAlias && link.customAlias.toLowerCase().includes(lowerSearch)) ||
         (link.title && link.title.toLowerCase().includes(lowerSearch))
     );
   }, [links, searchTerm]);
@@ -163,11 +164,12 @@ const UserDashboard = () => {
       
       setIsLoading(false);
       setIsRefreshing(false);
+      return true;
     } catch (error) {
       // If the request was aborted, exit immediately WITHOUT turning off the loading state.
       // This fixes the React Strict Mode double-invoke bug where the aborted request prematurely
       // cleared the loading state before the active request finished.
-      if (error?.name === 'CanceledError' || error?.name === 'AbortError' || error?.code === 'ERR_CANCELED') return;
+      if (error?.name === 'CanceledError' || error?.name === 'AbortError' || error?.code === 'ERR_CANCELED') return false;
       console.error(error);
 
       // If offline, try to load from cache
@@ -189,6 +191,7 @@ const UserDashboard = () => {
       
       setIsLoading(false);
       setIsRefreshing(false);
+      return false;
     }
   };
 
@@ -204,8 +207,10 @@ const UserDashboard = () => {
 
   const handleRefresh = async () => {
     setIsRefreshing(true);
-    await fetchLinks(showAll ? 1 : page, showAll);
-    showToast.success('Links refreshed', 'Updated');
+    const ok = await fetchLinks(showAll ? 1 : page, showAll);
+    if (ok) {
+      showToast.success('Links refreshed', 'Updated');
+    }
   };
 
   const recentAddedIdsRef = useRef(new Set());
@@ -513,13 +518,13 @@ const UserDashboard = () => {
 
             {/* Upgrade Button for Free Users */}
             {getEffectiveTier(user) === 'free' && (
-              <a
-                href="/pricing"
+              <Link
+                to="/pricing"
                 className="flex items-center gap-1 px-3 py-1.5 bg-gradient-to-r from-amber-500/20 to-orange-500/20 border border-amber-500/30 hover:from-amber-500/30 hover:to-orange-500/30 text-amber-400 rounded-lg text-xs font-medium transition-all self-center"
               >
                 <Sparkles size={12} />
                 Upgrade
-              </a>
+              </Link>
             )}
           </div>
         </div>
@@ -650,8 +655,6 @@ const UserDashboard = () => {
                     width: '100%',
                     transform: `translateY(${virtualRow.start}px)`,
                     paddingBottom: '16px', // gap between cards
-                    contentVisibility: 'auto',
-                    containIntrinsicSize: '200px',
                   }}
                   role="listitem"
                   aria-setsize={filteredLinks.length}

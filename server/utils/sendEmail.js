@@ -5,6 +5,17 @@ import { Resend } from 'resend';
 import { generatePlainText } from './emailTemplates.js';
 import crypto from 'node:crypto';
 
+// Reuse singleton Resend client per API key
+let cachedResendClient = null;
+let cachedResendKey = null;
+const getResendClient = (apiKey) => {
+    if (!cachedResendClient || cachedResendKey !== apiKey) {
+        cachedResendClient = new Resend(apiKey);
+        cachedResendKey = apiKey;
+    }
+    return cachedResendClient;
+};
+
 const sendEmail = async (options) => {
     // Fetch settings directly (relying on getSettings' built-in Redis cache with invalidation logic)
     // This fixes Bug 1 (settingsCache in-memory stale cache across PM2 workers)
@@ -34,7 +45,7 @@ const sendEmail = async (options) => {
     const resendApiKey = process.env.RESEND_API_KEY;
     
     if (resendApiKey) {
-        const resend = new Resend(resendApiKey);
+        const resend = getResendClient(resendApiKey);
         const domain = process.env.DOMAIN || 'linksnap.app';
         
         // Define differentiated from-addresses
@@ -76,7 +87,7 @@ const sendEmail = async (options) => {
             subject: options.subject,
             html: options.message,
             ...(plainText ? { text: plainText } : {}),
-            reply_to: options.replyTo || supportEmail,
+            replyTo: options.replyTo || supportEmail,
             headers: customHeaders,
         });
 
@@ -152,7 +163,12 @@ const sendEmail = async (options) => {
             };
     }
 
-    const transporter = nodemailer.createTransport(transporterConfig);
+    const transporter = nodemailer.createTransport({
+        connectionTimeout: 10000,
+        greetingTimeout: 10000,
+        socketTimeout: 15000,
+        ...transporterConfig,
+    });
 
     // Setup differentiated from header for SMTP (using display name to avoid authentication failures)
     const fromHeader = `"Link Snap" <${settings.emailUsername}>`;

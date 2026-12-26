@@ -1,6 +1,6 @@
 import { LRUCache } from 'lru-cache';
 import logger from '../utils/logger.js';
-import { redisGet, redisSet, redisDel, getRedisClient, redisScan } from '../config/redis.js';
+import { redisGet, redisSet, redisDel, redisUnlink, getRedisClient, redisScanAll } from '../config/redis.js';
 
 /**
  * In-memory fallback caches for single-pod / development mode.
@@ -95,7 +95,10 @@ export const setInCache = async (shortId, urlData) => {
 
     try {
         // Cache for 10 minutes (600 seconds)
-        await redisSet(`ls:url:${shortId}`, 600, payload);
+        const persisted = await redisSet(`ls:url:${shortId}`, 600, payload);
+        if (!persisted) {
+            fallbackUrlCache.set(shortId, payload);
+        }
     } catch (err) {
         logger.warn(`[Cache] Redis set failed: ${err.message}`);
         fallbackUrlCache.set(shortId, payload);
@@ -143,7 +146,7 @@ export const invalidateMultiple = async (shortIds) => {
 
     try {
         const keys = shortIds.map(id => `ls:url:${id}`);
-        await redisDel(...keys);
+        await redisUnlink(...keys);
         logger.info(`[Cache] Invalidated ${shortIds.length} keys in Redis`);
         return shortIds.length;
     } catch (err) {
@@ -167,30 +170,13 @@ export const clearCache = async () => {
     }
 
     try {
-        let deletedCount = 0;
-        let cursor = 0;
-        
-        // Scan and delete ls:url:*
-        do {
-            const [nextCursor, keys] = await redisScan(cursor, 'ls:url:*', 100);
-            cursor = nextCursor;
-            if (keys.length > 0) {
-                await redisDel(...keys);
-                deletedCount += keys.length;
-            }
-        } while (cursor !== 0);
+        const [urlKeys, subKeys] = await Promise.all([
+            redisScanAll('ls:url:*', 100),
+            redisScanAll('ls:sub:*', 100),
+        ]);
+        const allKeys = [...urlKeys, ...subKeys];
+        const deletedCount = allKeys.length > 0 ? await redisUnlink(...allKeys) : 0;
 
-        // Scan and delete ls:sub:*
-        cursor = 0;
-        do {
-            const [nextCursor, keys] = await redisScan(cursor, 'ls:sub:*', 100);
-            cursor = nextCursor;
-            if (keys.length > 0) {
-                await redisDel(...keys);
-                deletedCount += keys.length;
-            }
-        } while (cursor !== 0);
-        
         logger.info(`[Cache] Cleared ${deletedCount} Redis cache keys`);
     } catch (err) {
         logger.warn(`[Cache] Redis clear failed: ${err.message}`);
@@ -223,16 +209,17 @@ export const getCacheStats = () => {
  * @returns {Promise<object|null>} - Cached subscription data or null
  */
 export const getSubscriptionCache = async (userId) => {
+    const idStr = String(userId);
     const redis = getRedisClient();
     if (!redis) {
-        return fallbackSubCache.get(userId) || null;
+        return fallbackSubCache.get(idStr) || null;
     }
 
     try {
-        return await redisGet(`ls:sub:${userId}`);
+        return await redisGet(`ls:sub:${idStr}`);
     } catch (err) {
         logger.warn(`[Cache] Redis subscription get failed: ${err.message}`);
-        return fallbackSubCache.get(userId) || null;
+        return fallbackSubCache.get(idStr) || null;
     }
 };
 
@@ -243,6 +230,7 @@ export const getSubscriptionCache = async (userId) => {
  * @param {object} subData - Subscription and role data
  */
 export const setSubscriptionCache = async (userId, subData) => {
+    const idStr = String(userId);
     const payload = {
         subscription: subData.subscription || null,
         role: subData.role || 'user',
@@ -250,16 +238,19 @@ export const setSubscriptionCache = async (userId, subData) => {
 
     const redis = getRedisClient();
     if (!redis) {
-        fallbackSubCache.set(userId, payload);
+        fallbackSubCache.set(idStr, payload);
         return;
     }
 
     try {
         // Cache for 24 hours (86400 seconds)
-        await redisSet(`ls:sub:${userId}`, 86400, payload);
+        const persisted = await redisSet(`ls:sub:${idStr}`, 86400, payload);
+        if (!persisted) {
+            fallbackSubCache.set(idStr, payload);
+        }
     } catch (err) {
         logger.warn(`[Cache] Redis subscription set failed: ${err.message}`);
-        fallbackSubCache.set(userId, payload);
+        fallbackSubCache.set(idStr, payload);
     }
 };
 
@@ -269,14 +260,57 @@ export const setSubscriptionCache = async (userId, subData) => {
  * @param {string} userId - User ID
  */
 export const invalidateSubscriptionCache = async (userId) => {
-    fallbackSubCache.delete(userId);
+    const idStr = String(userId);
+    fallbackSubCache.delete(idStr);
     const redis = getRedisClient();
     if (!redis) return;
 
     try {
-        await redisDel(`ls:sub:${userId}`);
+        await redisDel(`ls:sub:${idStr}`);
     } catch (err) {
         logger.warn(`[Cache] Redis subscription invalidate failed: ${err.message}`);
+    }
+};
+
+/**
+ * Unified user cache invalidation helper covering auth, subscription, usage,
+ * bio profile, and optional tester override keys across memory and Redis.
+ *
+ * @param {string|object} userId - User ID (ObjectId or string)
+ * @param {{ username?: string, previousUsername?: string, email?: string }} [options]
+ */
+export const invalidateUserCaches = async (userId, options = {}) => {
+    if (!userId) return;
+    const idStr = String(userId);
+    fallbackSubCache.delete(idStr);
+
+    const redis = getRedisClient();
+    if (!redis) return;
+
+    const keys = [
+        `ls:user:${idStr}`,
+        `ls:sub:${idStr}`,
+        `ls:usage:${idStr}`,
+        `ls:usage_incr:${idStr}`,
+    ];
+
+    if (options.username) {
+        keys.push(`ls:bio:${String(options.username).toLowerCase().trim()}`);
+    }
+    if (options.previousUsername) {
+        keys.push(`ls:bio:${String(options.previousUsername).toLowerCase().trim()}`);
+    }
+    if (options.email) {
+        const normalizedEmail = String(options.email).toLowerCase().trim();
+        if (normalizedEmail) {
+            keys.push(`ls:tester:${normalizedEmail}`, `ls:tester:mock_sub:${normalizedEmail}`);
+        }
+    }
+
+    try {
+        await redisUnlink(...keys);
+    } catch (err) {
+        logger.warn(`[Cache] Redis user cache invalidation failed for ${idStr}: ${err.message}`);
     }
 };
 
@@ -290,4 +324,5 @@ export default {
     getSubscription: getSubscriptionCache,
     setSubscription: setSubscriptionCache,
     invalidateSubscription: invalidateSubscriptionCache,
+    invalidateUserCaches,
 };

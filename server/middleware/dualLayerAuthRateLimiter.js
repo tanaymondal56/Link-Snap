@@ -1,38 +1,17 @@
+import { LRUCache } from 'lru-cache';
 import { getRedisClient, isRedisConfigured, getRedisDriver } from '../config/redis.js';
 import { getUserIP } from './strictProxyGate.js';
 import logger from '../utils/logger.js';
 import { isWhitelisted } from '../services/restrictedZoneService.js';
 
-// In-Memory fallback store when Redis is not available
+// Bounded in-memory fallback store — written ONLY when Redis is unavailable or fails
 class InMemoryStore {
   constructor() {
-    this.accountLocks = new Map(); // identifier -> { lockedUntil, reason }
-    this.accountAttempts = new Map(); // identifier -> { count, expiresAt }
-    this.accountIPs = new Map(); // identifier -> { ips: Set, expiresAt }
-    this.ipAccounts = new Map(); // ip -> { accounts: Set, expiresAt }
-    this.ipBlocks = new Map(); // ip -> { blockedUntil, reason }
-
-    // Periodic cleanup of expired entries every 2 minutes
-    setInterval(() => this.cleanupExpired(), 2 * 60 * 1000).unref();
-  }
-
-  cleanupExpired() {
-    const now = Date.now();
-    for (const [k, v] of this.accountLocks.entries()) {
-      if (v.lockedUntil <= now) this.accountLocks.delete(k);
-    }
-    for (const [k, v] of this.accountAttempts.entries()) {
-      if (v.expiresAt <= now) this.accountAttempts.delete(k);
-    }
-    for (const [k, v] of this.accountIPs.entries()) {
-      if (v.expiresAt <= now) this.accountIPs.delete(k);
-    }
-    for (const [k, v] of this.ipAccounts.entries()) {
-      if (v.expiresAt <= now) this.ipAccounts.delete(k);
-    }
-    for (const [k, v] of this.ipBlocks.entries()) {
-      if (v.blockedUntil <= now) this.ipBlocks.delete(k);
-    }
+    this.accountLocks = new LRUCache({ max: 10000, ttl: 15 * 60 * 1000 });
+    this.accountAttempts = new LRUCache({ max: 10000, ttl: 15 * 60 * 1000 });
+    this.accountIPs = new LRUCache({ max: 10000, ttl: 15 * 60 * 1000 });
+    this.ipAccounts = new LRUCache({ max: 10000, ttl: 15 * 60 * 1000 });
+    this.ipBlocks = new LRUCache({ max: 10000, ttl: 60 * 60 * 1000 });
   }
 }
 
@@ -159,16 +138,20 @@ const lockAccount = async (identifier, reason, lockSec = ACCOUNT_LOCKOUT_SEC) =>
   const redis = getRedisClient();
   const lockKey = `ls:acct:locked:${normId}`;
 
+  let writtenToRedis = false;
   if (redis && isRedisConfigured()) {
     try {
       await redis.setex(lockKey, lockSec, JSON.stringify(lockData));
+      writtenToRedis = true;
     } catch (err) {
       logger.warn(`[DualRateLimit] Redis set lock failed: ${err.message}`);
     }
   }
 
-  // Memory fallback
-  memoryStore.accountLocks.set(normId, lockData);
+  // Only populate in-memory fallback when Redis is unavailable or write failed
+  if (!writtenToRedis) {
+    memoryStore.accountLocks.set(normId, lockData, { ttl: lockSec * 1000 });
+  }
   logger.warn(`[Security Shield] ACCOUNT LOCKED (${normId}) across ALL IPs: ${reason}`);
 };
 
@@ -188,16 +171,20 @@ const blockIP = async (ip, reason, blockSec = IP_BLOCK_SEC) => {
   const redis = getRedisClient();
   const blockKey = `ls:ip:blocked:${ip}`;
 
+  let writtenToRedis = false;
   if (redis && isRedisConfigured()) {
     try {
       await redis.setex(blockKey, blockSec, JSON.stringify(blockData));
+      writtenToRedis = true;
     } catch (err) {
       logger.warn(`[DualRateLimit] Redis set IP block failed: ${err.message}`);
     }
   }
 
-  // Memory fallback
-  memoryStore.ipBlocks.set(ip, blockData);
+  // Only populate in-memory fallback when Redis is unavailable or write failed
+  if (!writtenToRedis) {
+    memoryStore.ipBlocks.set(ip, blockData, { ttl: blockSec * 1000 });
+  }
   logger.warn(`[Security Shield] IP BLOCKED (${ip}) globally: ${reason}`);
 };
 
@@ -225,6 +212,7 @@ export const recordFailedAuthAttempt = async (identifier, req) => {
   let distinctIPs = 1;
   let distinctAccounts = 1;
 
+  let recordedInRedis = false;
   if (redis && isRedisConfigured()) {
     try {
       // 1. Increment failed attempts for account (atomic INCR+EXPIRE via Lua)
@@ -249,28 +237,29 @@ export const recordFailedAuthAttempt = async (identifier, req) => {
       if (trackIpAccounts) {
         distinctAccounts = isTcp ? results[5][1] : results[5];
       }
+      recordedInRedis = true;
     } catch (err) {
       logger.warn(`[DualRateLimit] Failed attempt recording error: ${err.message}`);
     }
-  } else {
-    // Memory store fallback
-    const memAtt = memoryStore.accountAttempts.get(normId) || { count: 0, expiresAt: now + ACCOUNT_ATTEMPT_WINDOW_SEC * 1000 };
+  }
+
+  if (!recordedInRedis) {
+    // Bounded memory fallback (only used when Redis is unavailable or errored)
+    const ttlMs = ACCOUNT_ATTEMPT_WINDOW_SEC * 1000;
+    const memAtt = memoryStore.accountAttempts.get(normId) || { count: 0, expiresAt: now + ttlMs };
     memAtt.count += 1;
-    memAtt.expiresAt = Math.max(memAtt.expiresAt, now + ACCOUNT_ATTEMPT_WINDOW_SEC * 1000);
-    memoryStore.accountAttempts.set(normId, memAtt);
+    memoryStore.accountAttempts.set(normId, memAtt, { ttl: Math.max(1000, memAtt.expiresAt - now) });
     attemptsCount = memAtt.count;
 
-    const memIps = memoryStore.accountIPs.get(normId) || { ips: new Set(), expiresAt: now + ACCOUNT_ATTEMPT_WINDOW_SEC * 1000 };
+    const memIps = memoryStore.accountIPs.get(normId) || { ips: new Set(), expiresAt: now + ttlMs };
     memIps.ips.add(ip);
-    memIps.expiresAt = Math.max(memIps.expiresAt, now + ACCOUNT_ATTEMPT_WINDOW_SEC * 1000);
-    memoryStore.accountIPs.set(normId, memIps);
+    memoryStore.accountIPs.set(normId, memIps, { ttl: Math.max(1000, memIps.expiresAt - now) });
     distinctIPs = memIps.ips.size;
 
     if (!isWhitelisted(ip)) {
-      const memAccts = memoryStore.ipAccounts.get(ip) || { accounts: new Set(), expiresAt: now + ACCOUNT_ATTEMPT_WINDOW_SEC * 1000 };
+      const memAccts = memoryStore.ipAccounts.get(ip) || { accounts: new Set(), expiresAt: now + ttlMs };
       memAccts.accounts.add(normId);
-      memAccts.expiresAt = Math.max(memAccts.expiresAt, now + ACCOUNT_ATTEMPT_WINDOW_SEC * 1000);
-      memoryStore.ipAccounts.set(ip, memAccts);
+      memoryStore.ipAccounts.set(ip, memAccts, { ttl: Math.max(1000, memAccts.expiresAt - now) });
       distinctAccounts = memAccts.accounts.size;
     }
   }

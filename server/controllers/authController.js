@@ -24,6 +24,7 @@ import { getEffectiveTier } from '../services/subscriptionService.js';
 import { recordFailedAuthAttempt, recordSuccessfulAuthAttempt, recordUsernameCheck } from '../middleware/dualLayerAuthRateLimiter.js';
 import { getUserIP } from '../middleware/strictProxyGate.js';
 import { isUserAuthorizedTester } from '../middleware/testerMiddleware.js';
+import { safeCompare } from '../utils/cryptoUtils.js';
 
 const getSubscriptionResponse = (user) => {
   if (!user.subscription) return { tier: 'free', status: 'active' };
@@ -37,7 +38,7 @@ const getSubscriptionResponse = (user) => {
 // ── OTPs are hashed at rest (SHA-256), consistent with reset tokens. ────
 // A DB leak must not expose live 6-digit verification codes. Verification
 // hashes the incoming OTP and compares against the stored hash.
-const hashOtp = (otp) => crypto.createHash('sha256').update(String(otp)).digest('hex');
+export const hashOtp = (otp) => crypto.createHash('sha256').update(String(otp)).digest('hex');
 
 // Simple email validation - ReDoS safe
 const isValidEmail = (email) => {
@@ -158,7 +159,7 @@ const registerUser = async (req, res, next) => {
 
     // Check for existing user by email and username concurrently
     const [userExists, usernameExists] = await Promise.all([
-      User.findOne({ email: emailClean }),
+      User.findOne({ email: emailClean }).select('+otpExpires'),
       User.findOne({ username: usernameClean }).select('_id').lean()
     ]);
     if (usernameExists) {
@@ -300,20 +301,21 @@ const registerUser = async (req, res, next) => {
     let user;
     if (requireVerification) {
       const verificationToken = crypto.randomBytes(20).toString('hex');
-      // Generate 6-digit OTP
+      // Generate 6-digit OTP and hash at rest (matches verifyOTP & resendOTP)
       const otp = crypto.randomInt(100000, 1000000).toString();
+      const hashedOtp = hashOtp(otp);
 
       user = await User.create({
         ...userData,
         isVerified: false,
         verificationToken,
         verificationTokenExpires: Date.now() + 24 * 60 * 60 * 1000, // 24 hours
-        otp,
+        otp: hashedOtp,
         otpExpires: Date.now() + 10 * 60 * 1000, // 10 minutes
       });
 
-      // Primary: cache OTP in Redis
-      await redisSet(`ls:otp:verify:${email.toLowerCase()}`, 600, otp);
+      // Primary: cache hashed OTP in Redis
+      await redisSet(`ls:otp:verify:${email.toLowerCase()}`, 600, hashedOtp);
       // Seed the username negative-cache so check-username queries skip DB for this username
       if (userData.username) {
         redisSet(`ls:username:taken:${userData.username.toLowerCase()}`, 300, true).catch(() => {});
@@ -556,10 +558,10 @@ const verifyOTP = async (req, res, next) => {
     user.otpExpires = undefined;
     await user.save();
 
-    // Create session and generate access token
+    // Create session and generate access token (preserve user.role)
     const { refreshToken, session: verifySession, dbscSessionId } = await createSession(user._id, req);
     await issueDbscRegistration(res, verifySession);
-    const accessToken = generateAccessToken(user._id, 'user', dbscSessionId);
+    const accessToken = generateAccessToken(user._id, user.role || 'user', dbscSessionId);
     res.cookie('jwt', refreshToken, {
       httpOnly: true,
       secure: process.env.NODE_ENV === 'production',
@@ -604,20 +606,9 @@ const verifyEmail = async (req, res, next) => {
     });
 
     if (!user) {
-      // Token not found or expired - but check if any user with this token is already verified
-      // This handles the race condition where token was just used
-      const verifiedUser = await User.findOne({
-        $or: [
-          { verificationToken: token },
-          { isVerified: true }
-        ]
-      });
-
-      // If we can find a verified user, it means the verification already happened
-      // (Note: We can't perfectly match the token to user after it's cleared,
-      // so this is a best-effort check)
-      if (verifiedUser && verifiedUser.isVerified && !verifiedUser.verificationToken) {
-        // User is already verified - return success-like response
+      // Strictly check only if a user record still carries this exact token (never match unrelated verified users)
+      const matchingTokenUser = await User.findOne({ verificationToken: token }).select('isVerified').lean();
+      if (matchingTokenUser?.isVerified) {
         return res.status(200).json({
           message: 'Your email has already been verified. You can now login.',
           alreadyVerified: true
@@ -641,10 +632,10 @@ const verifyEmail = async (req, res, next) => {
     user.otpExpires = undefined;
     await user.save();
 
-    // Create session and generate access token
+    // Create session and generate access token (preserve user.role)
     const { refreshToken, session: otpSession, dbscSessionId } = await createSession(user._id, req);
     await issueDbscRegistration(res, otpSession);
-    const accessToken = generateAccessToken(user._id, 'user', dbscSessionId);
+    const accessToken = generateAccessToken(user._id, user.role || 'user', dbscSessionId);
     // Set refresh token cookie
     res.cookie('jwt', refreshToken, {
       httpOnly: true,
@@ -736,11 +727,11 @@ const loginUser = async (req, res, next) => {
           failureReason: 'User is banned'
         });
 
-        // Generate a temporary appeal token
+        // Generate a temporary scoped appeal token (rejected by standard protect/optionalAuth routes)
         const appealToken = jwt.sign(
           { id: user._id, type: 'appeal' },
           process.env.JWT_ACCESS_SECRET,
-          { expiresIn: '1h' }
+          { expiresIn: '1h', audience: 'ban-appeal', algorithm: 'HS256' }
         );
 
         return res.status(403).json({
@@ -956,9 +947,9 @@ const refreshAccessToken = async (req, res, next) => {
       return res.sendStatus(403);
     }
 
-    // Get the user (Dual Lookup)
+    // Get the user (Dual Lookup — preserve actual user.role)
     let user = await User.findById(session.userId);
-    let role = 'user';
+    let role = user ? (user.role || 'user') : 'user';
 
     if (!user) {
       // Try Master Admin if not found in User table
@@ -1045,15 +1036,44 @@ const refreshAccessToken = async (req, res, next) => {
         });
         setDbscSessionCookies(res, racedSession.dbscSessionId);
 
-        return res.status(200).json({
+        if (typeof req.csrfToken === 'function') {
+          const isCrossOrigin = process.env.CROSS_ORIGIN_FRONTEND === 'true';
+          res.cookie('XSRF-TOKEN', req.csrfToken(), {
+            httpOnly: false,
+            secure: process.env.NODE_ENV === 'production' || isCrossOrigin,
+            sameSite: isCrossOrigin ? 'lax' : getCookieSameSite(),
+            maxAge: 30 * 24 * 60 * 60 * 1000,
+          });
+        }
+
+        const racedUserPayload = {
           _id: user._id,
+          eliteId: user.eliteId,
+          snapId: user.snapId,
+          idTier: user.idTier,
+          idNumber: user.idNumber,
           email: user.email,
           username: user.username,
+          usernameChangedAt: user.usernameChangedAt,
           firstName: user.firstName,
           lastName: user.lastName,
+          phone: user.phone,
+          company: user.company,
+          website: user.website,
+          bio: user.bio,
+          avatar: user.avatar,
           role,
+          createdAt: user.createdAt,
+          lastLoginAt: user.lastLoginAt,
           isTester: role === 'master_admin' || role === 'admin' ? true : await isUserAuthorizedTester(user),
-          subscription: getSubscriptionResponse(user),
+          subscription: role === 'master_admin' ? { tier: 'pro', status: 'active' } : getSubscriptionResponse(user),
+          linkUsage: role === 'master_admin' ? { count: 0, resetAt: new Date() } : await resolveCurrentLinkUsage(user),
+          clickUsage: user.clickUsage || { count: 0, resetAt: new Date() },
+        };
+
+        return res.status(200).json({
+          ...racedUserPayload,
+          user: racedUserPayload,
           refreshRaced: true, // Client keeps its current refresh cookie
         });
       }
@@ -1090,6 +1110,17 @@ const refreshAccessToken = async (req, res, next) => {
 
     // Ensure session cookies are set so legacy existing users receive them for DBSC binding
     setDbscSessionCookies(res, rotationResult.session?.dbscSessionId);
+
+    // Re-seed XSRF-TOKEN cookie on refresh so long-lived tabs stay synced with 30d session
+    if (typeof req.csrfToken === 'function') {
+      const isCrossOrigin = process.env.CROSS_ORIGIN_FRONTEND === 'true';
+      res.cookie('XSRF-TOKEN', req.csrfToken(), {
+        httpOnly: false,
+        secure: process.env.NODE_ENV === 'production' || isCrossOrigin,
+        sameSite: isCrossOrigin ? 'lax' : getCookieSameSite(),
+        maxAge: 30 * 24 * 60 * 60 * 1000,
+      });
+    }
 
     // Prepare user data (unified with getMe response)
     let userDataResponse;
@@ -1347,14 +1378,19 @@ const changePassword = async (req, res, next) => {
   try {
     const { currentPassword, newPassword } = req.body;
 
-    if (!currentPassword || !newPassword) {
+    if (!currentPassword || !newPassword || typeof currentPassword !== 'string' || typeof newPassword !== 'string') {
       res.status(400);
       throw new Error('Current password and new password are required');
     }
 
-    if (newPassword.length < 8) {
+    if (newPassword.length < 8 || newPassword.length > 128) {
       res.status(400);
-      throw new Error('New password must be at least 8 characters');
+      throw new Error('New password must be between 8 and 128 characters');
+    }
+
+    if (!/[a-z]/.test(newPassword) || !/[A-Z]/.test(newPassword) || !/[0-9]/.test(newPassword)) {
+      res.status(400);
+      throw new Error('New password must contain at least one lowercase letter, one uppercase letter, and one number');
     }
 
     const user = await User.findById(req.user._id);
@@ -1374,20 +1410,24 @@ const changePassword = async (req, res, next) => {
     // Update password
     user.password = newPassword;
     await user.save();
+    await redisDel(`ls:user:${req.user._id}`).catch(() => {});
     
     // Clear only email failed attempt lock (do not double-count username)
     await recordSuccessfulAuthAttempt(req.user.email);
 
-    // Security: Terminate all other sessions after password change
-    // Keep the current session active
+    // Security: Terminate all other sessions after password change (preserve current session including 30s grace window)
     const currentToken = req.cookies.jwt;
     if (currentToken) {
       const currentTokenHash = hashToken(currentToken);
       const result = await Session.deleteMany({
         userId: req.user._id,
-        tokenHash: { $ne: currentTokenHash }
+        tokenHash: { $ne: currentTokenHash },
+        previousTokenHash: { $ne: currentTokenHash },
       });
       logger.info(`[Security] Password changed for user ${req.user._id}, terminated ${result.deletedCount} other sessions`);
+    } else {
+      const terminatedCount = await terminateAllUserSessions(req.user._id);
+      logger.info(`[Security] Password changed for user ${req.user._id}, terminated ${terminatedCount} active sessions`);
     }
 
     res.json({
@@ -1423,7 +1463,7 @@ const resendOTP = async (req, res, next) => {
     // Normalize and sanitize email for database query
     const sanitizedEmail = String(email).toLowerCase().trim();
 
-    const user = await User.findOne({ email: sanitizedEmail });
+    const user = await User.findOne({ email: sanitizedEmail }).select('+otpExpires');
 
     // Security: Don't reveal if user exists, is verified, or is banned
     if (!user || user.isVerified || !user.isActive) {
@@ -1481,68 +1521,77 @@ const forgotPassword = async (req, res, next) => {
     }
 
     const { email } = result.data;
+    const normalizedEmail = email.toLowerCase().trim();
+    const neutralResponse = {
+      message: 'If an account exists with this email, you will receive password reset instructions shortly.',
+      success: true,
+    };
 
-    // 2. Now query DB
-    const user = await User.findOne({ email: email.toLowerCase() });
-
-    // 3. Handle different user states
-    if (!user) {
-      // Generic response - don't reveal email doesn't exist
-      return res.status(200).json({
-        message: 'If this email exists, you will receive reset instructions shortly.'
+    // Per-email 60s cooldown (applied uniformly BEFORE revealing account existence)
+    const cooldownKey = `ls:otp:reset:cooldown:${normalizedEmail}`;
+    const inCooldown = await redisGet(cooldownKey);
+    if (inCooldown) {
+      return res.status(429).json({
+        message: 'Please wait 60 seconds before requesting another password reset email.',
       });
     }
+    await redisSet(cooldownKey, 60, '1').catch(() => {});
 
-    // Banned user - return generic message
-    if (!user.isActive) {
-      return res.status(200).json({
-        message: 'If this email exists, you will receive reset instructions shortly.'
-      });
+    // 2. Now query DB (include expiry fields for DB-level cooldown fallback when Redis is offline)
+    const user = await User.findOne({ email: normalizedEmail }).select('+otpExpires +resetPasswordOtpExpires');
+
+    // 3. Uniform neutral response for nonexistent or banned accounts
+    if (!user || !user.isActive) {
+      return res.status(200).json(neutralResponse);
     }
 
-    // Unverified user - redirect to verification first
+    // Unverified user: silently re-send verification email (if not within 60s DB debounce) and return SAME neutral response
     if (!user.isVerified) {
-      // Generate new verification OTP
-      const otp = crypto.randomInt(100000, 1000000).toString();
-      const verificationToken = crypto.randomBytes(20).toString('hex');
+      if (!user.otpExpires || user.otpExpires <= Date.now() + 9 * 60 * 1000) {
+        const otp = crypto.randomInt(100000, 1000000).toString();
+        const hashedOtp = hashOtp(otp);
+        const verificationToken = crypto.randomBytes(20).toString('hex');
 
-      user.otp = hashOtp(otp); // hashed at rest
-      user.otpExpires = Date.now() + 10 * 60 * 1000;
-      user.verificationToken = verificationToken;
-      user.verificationTokenExpires = Date.now() + 24 * 60 * 60 * 1000;
-      await user.save();
+        user.otp = hashedOtp;
+        user.otpExpires = Date.now() + 10 * 60 * 1000;
+        user.verificationToken = verificationToken;
+        user.verificationTokenExpires = Date.now() + 24 * 60 * 60 * 1000;
+        await user.save();
 
-      // Primary: cache OTP in Redis (hashed)
-      await redisSet(`ls:otp:verify:${email.toLowerCase()}`, 600, hashOtp(otp));
+        await redisSet(`ls:otp:verify:${normalizedEmail}`, 600, hashedOtp);
 
-      // Send verification email instead
-      const emailContent = verificationEmail(user, verificationToken, otp);
-      await sendEmail({
-        email: user.email,
-        subject: emailContent.subject,
-        message: emailContent.html,
-      });
+        const emailContent = verificationEmail(user, verificationToken, otp);
+        await sendEmail({
+          email: user.email,
+          subject: emailContent.subject,
+          message: emailContent.html,
+        });
+      }
 
-      return res.status(200).json({
-        message: 'Please verify your email first.',
-        unverified: true,
-        email: user.email
+      return res.status(200).json(neutralResponse);
+    }
+
+    // DB-level 60s fallback debounce when Redis is unavailable
+    if (user.resetPasswordOtpExpires && user.resetPasswordOtpExpires > Date.now() + 9 * 60 * 1000) {
+      return res.status(429).json({
+        message: 'Please wait 60 seconds before requesting another password reset email.',
       });
     }
 
-    // 4. Generate reset tokens
+    // 4. Generate reset tokens (hash OTP at rest in both MongoDB and Redis)
     const resetOtp = crypto.randomInt(100000, 1000000).toString();
+    const hashedResetOtp = hashOtp(resetOtp);
     const resetToken = crypto.randomBytes(32).toString('hex');
     const hashedResetToken = crypto.createHash('sha256').update(resetToken).digest('hex');
 
-    user.resetPasswordOtp = resetOtp;
+    user.resetPasswordOtp = hashedResetOtp;
     user.resetPasswordOtpExpires = Date.now() + 10 * 60 * 1000; // 10 minutes
     user.resetPasswordToken = hashedResetToken;
     user.resetPasswordExpires = Date.now() + 60 * 60 * 1000; // 1 hour
     await user.save();
 
-    // Primary: cache Reset OTP in Redis
-    await redisSet(`ls:otp:reset:${email.toLowerCase()}`, 600, resetOtp);
+    // Primary: cache hashed Reset OTP in Redis
+    await redisSet(`ls:otp:reset:${normalizedEmail}`, 600, hashedResetOtp);
 
     // 5. Send reset email
     const emailContent = passwordResetEmail(user, resetToken, resetOtp);
@@ -1552,10 +1601,7 @@ const forgotPassword = async (req, res, next) => {
       message: emailContent.html,
     });
 
-    res.status(200).json({
-      message: 'If this email exists, you will receive reset instructions shortly.',
-      success: true // Frontend uses this + the email from the input field
-    });
+    res.status(200).json(neutralResponse);
 
   } catch (error) {
     next(error);
@@ -1608,9 +1654,12 @@ const resetPassword = async (req, res, next) => {
           const attemptsKey = `ls:otp:reset:attempts:${email.toLowerCase()}`;
           const attempts = await redisIncr(attemptsKey, 600);
 
-          const otpBuffer = Buffer.from(otp.padEnd(6, '0'));
-          const storedOtpBuffer = Buffer.from(String(redisOtp).padEnd(6, '0'));
-          if (crypto.timingSafeEqual(otpBuffer, storedOtpBuffer)) {
+          const incomingHash = hashOtp(otp);
+          const storedVal = String(redisOtp);
+          // Compare SHA-256 hash (also tolerate pre-deploy 6-digit values already in TTL window)
+          const matchesHash = safeCompare(incomingHash, storedVal);
+          const matchesLegacyPlain = storedVal.length === 6 && safeCompare(String(otp), storedVal);
+          if (matchesHash || matchesLegacyPlain) {
             otpValid = true;
             await redisDel(`ls:otp:reset:${email.toLowerCase()}`, attemptsKey);
           } else {
@@ -1641,9 +1690,11 @@ const resetPassword = async (req, res, next) => {
           res.status(400);
           throw new Error('Your reset code has expired. Please request a new one.');
         }
-        const otpBuffer = Buffer.from(otp.padEnd(6, '0'));
-        const storedOtpBuffer = Buffer.from((user.resetPasswordOtp || '').padEnd(6, '0'));
-        if (!crypto.timingSafeEqual(otpBuffer, storedOtpBuffer)) {
+        const incomingHash = hashOtp(otp);
+        const storedVal = String(user.resetPasswordOtp || '');
+        const matchesHash = safeCompare(incomingHash, storedVal);
+        const matchesLegacyPlain = storedVal.length === 6 && safeCompare(String(otp), storedVal);
+        if (!matchesHash && !matchesLegacyPlain) {
           await recordFailedAuthAttempt(email, req);
           res.status(400);
           throw new Error('Invalid reset code. Please check and try again.');
@@ -1662,6 +1713,7 @@ const resetPassword = async (req, res, next) => {
     user.resetPasswordOtp = undefined;
     user.resetPasswordOtpExpires = undefined;
     await user.save();
+    await redisDel(`ls:user:${user._id}`).catch(() => {});
 
     // Security: Terminate all active sessions on password reset
     const terminatedCount = await terminateAllUserSessions(user._id);

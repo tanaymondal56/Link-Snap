@@ -342,7 +342,7 @@ const ChangelogManager = () => {
       title: 'Delete Changelog',
       message: 'Are you sure you want to delete this changelog entry?',
       confirmText: 'Delete',
-      type: 'danger',
+      variant: 'danger',
     });
 
     if (!confirmed) return;
@@ -369,7 +369,7 @@ const ChangelogManager = () => {
         title: 'Publish Changelog',
         message: `Are you sure you want to publish "${changelog.title}"? This will make it visible to all users.`,
         confirmText: 'Publish',
-        type: 'info',
+        variant: 'success',
       });
       if (!confirmed) return;
     }
@@ -488,7 +488,7 @@ const ChangelogManager = () => {
       title: 'Delete Selected Changelogs',
       message: `Are you sure you want to delete ${selectedIds.length} changelog(s)? This cannot be undone.`,
       confirmText: `Delete ${selectedIds.length}`,
-      type: 'danger',
+      variant: 'danger',
     });
 
     if (!confirmed) return;
@@ -513,7 +513,7 @@ const ChangelogManager = () => {
       title: `${publish ? 'Publish' : 'Unpublish'} Selected`,
       message: `Are you sure you want to ${action} ${selectedIds.length} changelog(s)?`,
       confirmText: `${publish ? 'Publish' : 'Unpublish'} ${selectedIds.length}`,
-      type: 'info',
+      variant: publish ? 'success' : 'warning',
     });
 
     if (!confirmed) return;
@@ -804,7 +804,7 @@ const ChangelogManager = () => {
       title: 'Bulk Import Changelogs',
       message: `${dedupedEntries.length} entr${dedupedEntries.length === 1 ? 'y' : 'ies'} will be imported.\n\n${lines.join('\n')}\n\nExisting entries keep their order, votes, and history.`,
       confirmText: 'Import',
-      type: 'default',
+      variant: 'promote',
     });
     if (!confirmed) return;
 
@@ -899,7 +899,10 @@ const ChangelogManager = () => {
             className="hidden"
           />
           <button
-            onClick={() => importFileRef.current?.click()}
+            onClick={() => {
+              importTargetRef.current = null;
+              importFileRef.current?.click();
+            }}
             className="flex items-center gap-2 px-4 py-2 bg-gray-800 border border-gray-700 text-gray-300 font-medium rounded-xl hover:bg-gray-700 hover:text-white transition-colors"
             title="Import JSON — single entry opens the editor; multi-entry files bulk create new + update existing by version"
           >
@@ -1493,7 +1496,7 @@ const ChangelogManager = () => {
             <div className="p-4 overflow-y-auto flex-1 custom-scrollbar">
               {historyModal.history && historyModal.history.length > 0 ? (
                 <div className="space-y-3">
-                  {historyModal.history.slice().reverse().map((entry, idx) => (
+                  {historyModal.history.toReversed().map((entry, idx) => (
                     <div key={idx} className="flex gap-3 p-3 bg-gray-800/50 rounded-lg">
                       <div className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${
                         entry.action === 'created' ? 'bg-green-500/20 text-green-400' :

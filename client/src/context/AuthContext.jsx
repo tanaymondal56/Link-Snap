@@ -1,6 +1,20 @@
 import { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
-import api from '../api/axios';
+import api, { refreshSession } from '../api/axios';
 import showToast from '../utils/toastUtils';
+import { clearLinksCache } from '../utils/offlineCache';
+
+const clearUserLocalStorage = () => {
+  try {
+    localStorage.removeItem('ls_auth_user');
+    localStorage.removeItem('ls_auth_cached_at');
+    localStorage.removeItem('ls_bio_auth_at');
+    localStorage.removeItem('linksnap_create_link_draft');
+    localStorage.removeItem('changelog_draft');
+    clearLinksCache();
+  } catch {
+    /* ignore storage errors */
+  }
+};
 
 const AuthContext = createContext();
 
@@ -120,10 +134,10 @@ export const AuthProvider = ({ children }) => {
         }
 
         // Secure Auth Load: Try to silent refresh immediately
-        // This relies on the httpOnly cookie being present
+        // Uses shared single-flight refreshSession() lock in axios.js to avoid token-rotation races
         try {
           // Attempt to get a new access token using the refresh token cookie
-          const { data: refreshData } = await api.post('/auth/refresh');
+          const { data: refreshData } = await refreshSession();
 
           // OPTIMIZED: Use user data from refresh response if available
           // This avoids the redundant /auth/me call
@@ -187,6 +201,7 @@ export const AuthProvider = ({ children }) => {
       if (e.key === 'ls_auth_user') {
         if (!e.newValue) {
           // User was logged out in another tab
+          clearUserLocalStorage();
           setUser(null);
         } else {
           // User was logged in or updated in another tab
@@ -213,8 +228,7 @@ export const AuthProvider = ({ children }) => {
   // Centralized event listener for forced logouts (e.g. from Axios interceptors)
   useEffect(() => {
     const handleAuthLogoutEvent = () => {
-      localStorage.removeItem('ls_auth_user');
-      localStorage.removeItem('ls_auth_cached_at');
+      clearUserLocalStorage();
       setUser(null);
       if (userRef.current) {
         api.post('/auth/logout').catch(() => {});
@@ -256,13 +270,13 @@ export const AuthProvider = ({ children }) => {
   }, [checkAuth]);
 
 
-  const openAuthModal = (tab = 'login') => {
+  const openAuthModal = useCallback((tab = 'login') => {
     setAuthModal({ isOpen: true, tab });
-  };
+  }, []);
 
-  const closeAuthModal = () => {
+  const closeAuthModal = useCallback(() => {
     setAuthModal({ isOpen: false, tab: 'login' });
-  };
+  }, []);
 
   const login = async (identifier, password, extraPayload = {}) => {
     try {
@@ -418,19 +432,15 @@ export const AuthProvider = ({ children }) => {
       // 2. Clear user state (triggers useEffect to wipe ls_auth_user & ls_auth_cached_at)
       setUser(null);
 
-      // 4. Clean up auxiliary local storage keys
-      try {
-        localStorage.removeItem('ls_auth_user');
-        localStorage.removeItem('ls_auth_cached_at');
-        localStorage.removeItem('ls_bio_auth_at');
-      } catch {
-        /* ignore storage errors */
-      }
+      // 4. Clean up auxiliary & user-scoped local storage keys (prevents cross-account data leaks)
+      clearUserLocalStorage();
 
       // 5. Navigate to homepage AFTER state and storage are completely wiped
       window.location.replace('/');
     }
   };
+
+  const refreshUser = useCallback((force) => checkAuth(force), [checkAuth]);
 
   return (
     <AuthContext.Provider
@@ -445,8 +455,8 @@ export const AuthProvider = ({ children }) => {
         authModal,
         openAuthModal,
         closeAuthModal,
-        // Expose manual refresh — pass force=true to bypass throttle (e.g., after payment)
-        refreshUser: (force) => checkAuth(force),
+        // Expose memoized manual refresh — pass force=true to bypass throttle (e.g., after payment)
+        refreshUser,
         isAdmin:
           user?.role === 'admin' ||
           user?.role === 'master_admin' ||

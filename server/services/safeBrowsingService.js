@@ -25,6 +25,8 @@ import logger from '../utils/logger.js';
 const SAFE_BROWSING_V5_URL = 'https://safebrowsing.googleapis.com/v5/hashes:search';
 const SAFE_BROWSING_V4_URL = 'https://safebrowsing.googleapis.com/v4/threatMatches:find';
 
+export const isMaliciousStatus = (status) => ['malware', 'phishing', 'unwanted'].includes(status);
+
 /**
  * Maps Safe Browsing threat types to Link-Snap internal safety status.
  * 
@@ -92,48 +94,41 @@ const queryGoogleV5 = async (urls, timeoutMs = 2500) => {
 
     const targetUrl = `${SAFE_BROWSING_V5_URL}?${params.toString()}`;
 
-    // Step 2: Query Google Safe Browsing v5 with binary response
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    // Step 2: Query Google Safe Browsing v5 with binary response (native AbortSignal.timeout)
+    const response = await axios.get(targetUrl, {
+        responseType: 'arraybuffer',
+        headers: {
+            'User-Agent': 'Link-Snap/1.0.0 (https://lksnp.qzz.io)',
+            'Accept': 'application/x-protobuf',
+        },
+        signal: AbortSignal.timeout(timeoutMs),
+    });
 
-    try {
-        const response = await axios.get(targetUrl, {
-            responseType: 'arraybuffer',
-            headers: {
-                'User-Agent': 'Link-Snap/1.0.0 (https://lksnp.qzz.io)',
-                'Accept': 'application/x-protobuf',
-            },
-            signal: controller.signal,
-        });
+    // Step 3: Decode Protobuf response
+    const { fullHashes, cacheDurationSeconds } = decodeSearchHashesResponse(response.data);
+    const threatMap = new Map();
 
-        // Step 3: Decode Protobuf response
-        const { fullHashes, cacheDurationSeconds } = decodeSearchHashesResponse(response.data);
-        const threatMap = new Map();
+    if (fullHashes.length > 0) {
+        // Index returned full hashes by hex string
+        const matchedHashMap = new Map();
+        for (const fh of fullHashes) {
+            const threat = fh.threatTypes[0] || 'MALWARE';
+            matchedHashMap.set(fh.hashHex, threat);
+        }
 
-        if (fullHashes.length > 0) {
-            // Index returned full hashes by hex string
-            const matchedHashMap = new Map();
-            for (const fh of fullHashes) {
-                const threat = fh.threatTypes[0] || 'MALWARE';
-                matchedHashMap.set(fh.hashHex, threat);
-            }
-
-            // Step 4: Compare full hashes against each URL's computed full hashes
-            for (const meta of urlMeta) {
-                for (const [, fullHashBuf] of meta.hashes.fullHashes) {
-                    const hashHex = fullHashBuf.toString('hex');
-                    if (matchedHashMap.has(hashHex)) {
-                        threatMap.set(meta.url, matchedHashMap.get(hashHex));
-                        break;
-                    }
+        // Step 4: Compare full hashes against each URL's computed full hashes
+        for (const meta of urlMeta) {
+            for (const [, fullHashBuf] of meta.hashes.fullHashes) {
+                const hashHex = fullHashBuf.toString('hex');
+                if (matchedHashMap.has(hashHex)) {
+                    threatMap.set(meta.url, matchedHashMap.get(hashHex));
+                    break;
                 }
             }
         }
-
-        return { threatMap, cacheDuration: cacheDurationSeconds || 300 };
-    } finally {
-        clearTimeout(timer);
     }
+
+    return { threatMap, cacheDuration: cacheDurationSeconds || 300, skipped: false };
 };
 
 /**
@@ -160,25 +155,18 @@ const queryGoogleV4 = async (urls, timeoutMs = 2500) => {
         },
     };
 
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const response = await axios.post(`${SAFE_BROWSING_V4_URL}?key=${apiKey}`, requestBody, {
+        signal: AbortSignal.timeout(timeoutMs),
+        headers: { 'Content-Type': 'application/json' },
+    });
 
-    try {
-        const response = await axios.post(`${SAFE_BROWSING_V4_URL}?key=${apiKey}`, requestBody, {
-            signal: controller.signal,
-            headers: { 'Content-Type': 'application/json' },
-        });
+    const matches = response.data.matches || [];
+    const threatMap = new Map();
+    matches.forEach(match => {
+        threatMap.set(match.threat.url, match.threatType);
+    });
 
-        const matches = response.data.matches || [];
-        const threatMap = new Map();
-        matches.forEach(match => {
-            threatMap.set(match.threat.url, match.threatType);
-        });
-
-        return { threatMap, cacheDuration: 300 };
-    } finally {
-        clearTimeout(timer);
-    }
+    return { threatMap, cacheDuration: 300, skipped: false };
 };
 
 /**
@@ -189,26 +177,35 @@ const queryGoogleV4 = async (urls, timeoutMs = 2500) => {
  * @returns {Promise<{ threatMap: Map<string, string>, cacheDuration: number }>}
  */
 const queryGoogleRef = async (urls, timeoutMs = 2500) => {
-    if (!urls.length) return { threatMap: new Map(), cacheDuration: 300 };
+    if (!urls.length) return { threatMap: new Map(), cacheDuration: 300, skipped: true };
 
     const apiKey = process.env.GOOGLE_SAFE_BROWSING_KEY;
     const settings = await getSettings();
 
+    // Never falsely treat missing API key or disabled setting as "verified safe"
     if (!apiKey || !settings?.safeBrowsingEnabled) {
-        return { threatMap: new Map(), cacheDuration: 300 };
+        if (!apiKey) {
+            logger.warn('[SafeBrowsing] GOOGLE_SAFE_BROWSING_KEY is not configured — skipping scan (leaving status unchecked)');
+        }
+        return { threatMap: new Map(), cacheDuration: 300, skipped: true };
     }
 
-    // Attempt Safe Browsing v5 No-Storage Real-Time Mode
+    // Attempt Safe Browsing v5 No-Storage Real-Time Mode (primary, active Google standard)
     try {
         return await queryGoogleV5(urls, timeoutMs);
     } catch (v5Err) {
-        logger.warn(`[SafeBrowsing] v5 lookup failed (${v5Err.message}), falling back to v4`);
-        try {
-            return await queryGoogleV4(urls, timeoutMs);
-        } catch (v4Err) {
-            logger.error(`[SafeBrowsing] Both v5 and v4 lookups failed: ${v4Err.message}`);
-            throw v4Err;
+        // Legacy v4 Lookup API is deprecated; only attempt fallback if explicitly enabled via env
+        if (process.env.SAFE_BROWSING_ENABLE_V4_FALLBACK === 'true') {
+            logger.warn(`[SafeBrowsing] v5 lookup failed (${v5Err.message}), attempting opt-in v4 fallback`);
+            try {
+                return await queryGoogleV4(urls, timeoutMs);
+            } catch (v4Err) {
+                logger.error(`[SafeBrowsing] Both v5 and v4 lookups failed: ${v4Err.message}`);
+                throw v4Err;
+            }
         }
+        logger.error(`[SafeBrowsing] v5 lookup failed (${v5Err.message})`);
+        throw v5Err;
     }
 };
 
@@ -259,33 +256,40 @@ export const checkUrlsSafety = async (urls, options = {}) => {
 
         // For non-cached URLs, query Google Safe Browsing
         if (nonCachedUrls.length > 0) {
-            const { threatMap, cacheDuration } = await queryGoogleRef(nonCachedUrls, timeoutMs);
+            const { threatMap, cacheDuration, skipped } = await queryGoogleRef(nonCachedUrls, timeoutMs);
 
-            for (const url of nonCachedUrls) {
-                let status = 'safe';
-                let details = null;
-
-                if (threatMap.has(url)) {
-                    const threat = threatMap.get(url);
-                    const mapped = mapThreatToStatus(threat);
-                    status = mapped.status;
-                    details = mapped.details;
+            if (skipped) {
+                // API key missing or Safe Browsing disabled — never falsely stamp links as 'safe' or cache 'safe'
+                for (const url of nonCachedUrls) {
+                    results.push({ url, status: 'unchecked', details: null });
                 }
+            } else {
+                for (const url of nonCachedUrls) {
+                    let status = 'safe';
+                    let details = null;
 
-                const result = { url, status, details };
-                results.push(result);
+                    if (threatMap.has(url)) {
+                        const threat = threatMap.get(url);
+                        const mapped = mapThreatToStatus(threat);
+                        status = mapped.status;
+                        details = mapped.details;
+                    }
 
-                // Cache verdict in Redis
-                if (redis) {
-                    try {
-                        const { canonicalUrl } = canonicalizeUrl(url);
-                        const hash = crypto.createHash('sha256').update(canonicalUrl).digest('hex');
-                        const safeKey = `ls:sb:${hash}`;
-                        // Threats are cached for 24h; safe responses respect Google's dynamic cacheDuration
-                        const ttl = status === 'safe' ? Math.max(cacheDuration, 300) : 86400;
-                        await redisSet(safeKey, ttl, result);
-                    } catch {
-                        // Ignore cache write error
+                    const result = { url, status, details };
+                    results.push(result);
+
+                    // Cache verdict in Redis
+                    if (redis) {
+                        try {
+                            const { canonicalUrl } = canonicalizeUrl(url);
+                            const hash = crypto.createHash('sha256').update(canonicalUrl).digest('hex');
+                            const safeKey = `ls:sb:${hash}`;
+                            // Threats are cached for 24h; safe responses respect Google's dynamic cacheDuration
+                            const ttl = status === 'safe' ? Math.max(cacheDuration, 300) : 86400;
+                            await redisSet(safeKey, ttl, result);
+                        } catch {
+                            // Ignore cache write error
+                        }
                     }
                 }
             }
@@ -306,6 +310,9 @@ export const checkUrlsSafety = async (urls, options = {}) => {
         }
         if (results.some(r => r.status === 'pending')) {
             return { status: 'pending', details: 'Verification pending' };
+        }
+        if (results.some(r => r.status === 'unchecked')) {
+            return { status: 'unchecked', details: null };
         }
 
         return { status: 'safe', details: null };
@@ -338,11 +345,17 @@ const runBatchScan = async (query, maxLimit = 500) => {
         if (!settings?.safeBrowsingEnabled) {
             return { processed: 0, threats: 0, message: 'Feature disabled' };
         }
+        if (!process.env.GOOGLE_SAFE_BROWSING_KEY) {
+            logger.warn('[SafeBrowsing] Batch scan aborted: GOOGLE_SAFE_BROWSING_KEY is not configured');
+            return { processed: 0, threats: 0, message: 'Safe Browsing API key not configured' };
+        }
+
+        const guardedQuery = { $and: [query, { manualSafetyOverride: { $ne: true } }] };
 
         while (processed < maxLimit) {
             const batchLimit = Math.min(BATCH_SIZE, maxLimit - processed);
 
-            const urlsToCheck = await Url.find(query)
+            const urlsToCheck = await Url.find(guardedQuery)
                 .limit(batchLimit)
                 .select('originalUrl deviceRedirects timeRedirects _id shortId customAlias');
 
@@ -360,7 +373,10 @@ const runBatchScan = async (query, maxLimit = 500) => {
             });
 
             // Query Safe Browsing
-            const { threatMap } = await queryGoogleRef(allThreatEntries, 5000);
+            const { threatMap, skipped } = await queryGoogleRef(allThreatEntries, 5000);
+            if (skipped) {
+                break;
+            }
 
             // Prepare atomic bulk operations
             const bulkOps = urlsToCheck.map((doc) => {
@@ -393,7 +409,7 @@ const runBatchScan = async (query, maxLimit = 500) => {
 
                 return {
                     updateOne: {
-                        filter: { _id: doc._id },
+                        filter: { _id: doc._id, manualSafetyOverride: { $ne: true } },
                         update: {
                             safetyStatus: status,
                             safetyDetails: details,
@@ -469,4 +485,5 @@ export default {
     scanUncheckedLinks,
     scanStaleLinks,
     mapThreatToStatus,
+    isMaliciousStatus,
 };

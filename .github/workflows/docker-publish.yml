@@ -133,7 +133,7 @@ jobs:
   build-frontend:
     name: Build Frontend Image
     needs: [set-matrix, lint, check-changes, validate-secrets]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     permissions:
       contents: read
       id-token: write # Fulcio OIDC — keyless cosign signing happens inline below
@@ -211,7 +211,7 @@ jobs:
   build-backend:
     name: Build Backend Image
     needs: [set-matrix, lint, check-changes, validate-secrets]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     permissions:
       contents: read
       id-token: write # Fulcio OIDC — keyless cosign signing happens inline below
@@ -452,28 +452,29 @@ jobs:
         if: steps.kustomize-cache.outputs.cache-hit != 'true'
         run: |
           KUSTOMIZE_VERSION=v5.8.3
-          curl -sSfL "https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2F${KUSTOMIZE_VERSION}/kustomize_${KUSTOMIZE_VERSION}_linux_amd64.tar.gz" \
-            | tar -xz -C "$HOME/.local/bin"
+          KUSTOMIZE_SHA256="cb9e31198d3f63b44848bd0afc4c8efc56e6cfef9c93a4a39a211940e6decd61"
+          curl -sSfL -o /tmp/kustomize.tar.gz \
+            "https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2F${KUSTOMIZE_VERSION}/kustomize_${KUSTOMIZE_VERSION}_linux_amd64.tar.gz"
+          echo "${KUSTOMIZE_SHA256}  /tmp/kustomize.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/kustomize.tar.gz -C "$HOME/.local/bin"
+          rm -f /tmp/kustomize.tar.gz
           kustomize version
 
-      - name: Apply K8s Infrastructure (beta)
+      - name: Capture previous backend image (beta)
+        id: prev
         run: |
-          # Apply full overlay — syncs ALL infra changes (redis, network policies, limits, etc.)
-          # This is infrastructure-only; app images are managed separately below.
-          kubectl apply -k k8s/overlays/beta
+          PREV=$(kubectl get deployment/linksnap-backend -n linksnap-beta -o jsonpath='{.spec.template.spec.containers[0].image}' 2>/dev/null || true)
+          echo "image=${PREV}" >> "$GITHUB_OUTPUT"
 
-      - name: Update backend app images (beta)
+      - name: Apply K8s Manifests & Backend SHA Image Atomically (beta)
         run: |
-          # Imperatively set the new SHA-tagged app images
-          kubectl set image deployment/linksnap-backend \
-            backend=tanaymondal/linksnap-backend-beta:${{ steps.vars.outputs.sha }} \
-            -n linksnap-beta
-          kubectl set image cronjob/linksnap-ban-scheduler \
-            ban-scheduler=tanaymondal/linksnap-backend-beta:${{ steps.vars.outputs.sha }} \
-            -n linksnap-beta
-          kubectl set image cronjob/linksnap-safe-browsing-scan \
-            safe-browsing=tanaymondal/linksnap-backend-beta:${{ steps.vars.outputs.sha }} \
-            -n linksnap-beta
+          # Pin SHA image in the beta overlay before building so Deployment & CronJobs
+          # update in a single atomic apply (avoids double ReplicaSet rollouts).
+          (
+            cd k8s/overlays/beta
+            kustomize edit set image "tanaymondal/linksnap-backend=tanaymondal/linksnap-backend-beta:${{ steps.vars.outputs.sha }}"
+          )
+          kustomize build k8s/overlays/beta | kubectl apply -f -
 
       - name: Wait for backend rollout (beta)
         run: |
@@ -486,8 +487,14 @@ jobs:
       - name: Rollback on failure
         if: failure()
         run: |
-          echo "⚠️ Beta deployment failed — rolling back backend..."
+          echo "⚠️ Beta deployment failed — rolling back backend & CronJobs..."
           kubectl rollout undo deployment/linksnap-backend -n linksnap-beta || true
+          if [[ -n "${{ steps.prev.outputs.image }}" ]]; then
+            kubectl set image cronjob/linksnap-ban-scheduler \
+              "ban-scheduler=${{ steps.prev.outputs.image }}" -n linksnap-beta || true
+            kubectl set image cronjob/linksnap-safe-browsing-scan \
+              "safe-browsing=${{ steps.prev.outputs.image }}" -n linksnap-beta || true
+          fi
           echo "✅ Rolled back to previous beta version."
 
       - name: Beta Deployment Summary
@@ -564,28 +571,29 @@ jobs:
         if: steps.kustomize-cache.outputs.cache-hit != 'true'
         run: |
           KUSTOMIZE_VERSION=v5.8.3
-          curl -sSfL "https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2F${KUSTOMIZE_VERSION}/kustomize_${KUSTOMIZE_VERSION}_linux_amd64.tar.gz" \
-            | tar -xz -C "$HOME/.local/bin"
+          KUSTOMIZE_SHA256="cb9e31198d3f63b44848bd0afc4c8efc56e6cfef9c93a4a39a211940e6decd61"
+          curl -sSfL -o /tmp/kustomize.tar.gz \
+            "https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2F${KUSTOMIZE_VERSION}/kustomize_${KUSTOMIZE_VERSION}_linux_amd64.tar.gz"
+          echo "${KUSTOMIZE_SHA256}  /tmp/kustomize.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/kustomize.tar.gz -C "$HOME/.local/bin"
+          rm -f /tmp/kustomize.tar.gz
           kustomize version
 
-      - name: Apply K8s Infrastructure (stable)
+      - name: Capture previous backend image (stable)
+        id: prev
         run: |
-          # Apply full overlay — syncs ALL infra changes (redis, network policies, limits, etc.)
-          # This is infrastructure-only; app images are managed separately below.
-          kubectl apply -k k8s/overlays/production
+          PREV=$(kubectl get deployment/linksnap-backend -n linksnap -o jsonpath='{.spec.template.spec.containers[0].image}' 2>/dev/null || true)
+          echo "image=${PREV}" >> "$GITHUB_OUTPUT"
 
-      - name: Update backend app images (stable)
+      - name: Apply K8s Manifests & Backend SHA Image Atomically (stable)
         run: |
-          # Imperatively set the new SHA-tagged app images
-          kubectl set image deployment/linksnap-backend \
-            backend=tanaymondal/linksnap-backend:${{ steps.vars.outputs.sha }} \
-            -n linksnap
-          kubectl set image cronjob/linksnap-ban-scheduler \
-            ban-scheduler=tanaymondal/linksnap-backend:${{ steps.vars.outputs.sha }} \
-            -n linksnap
-          kubectl set image cronjob/linksnap-safe-browsing-scan \
-            safe-browsing=tanaymondal/linksnap-backend:${{ steps.vars.outputs.sha }} \
-            -n linksnap
+          # Pin SHA image in the production overlay before building so Deployment & CronJobs
+          # update in a single atomic apply (avoids double ReplicaSet rollouts).
+          (
+            cd k8s/overlays/production
+            kustomize edit set image "tanaymondal/linksnap-backend=tanaymondal/linksnap-backend:${{ steps.vars.outputs.sha }}"
+          )
+          kustomize build k8s/overlays/production | kubectl apply -f -
 
       - name: Wait for backend rollout (stable)
         run: |
@@ -594,8 +602,14 @@ jobs:
       - name: Rollback on failure
         if: failure()
         run: |
-          echo "⚠️ Production deployment failed — rolling back backend..."
+          echo "⚠️ Production deployment failed — rolling back backend & CronJobs..."
           kubectl rollout undo deployment/linksnap-backend -n linksnap || true
+          if [[ -n "${{ steps.prev.outputs.image }}" ]]; then
+            kubectl set image cronjob/linksnap-ban-scheduler \
+              "ban-scheduler=${{ steps.prev.outputs.image }}" -n linksnap || true
+            kubectl set image cronjob/linksnap-safe-browsing-scan \
+              "safe-browsing=${{ steps.prev.outputs.image }}" -n linksnap || true
+          fi
           echo "✅ Rolled back to previous stable version."
 
       - name: Production Deployment Summary

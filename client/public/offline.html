@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>Offline — Link-Snap</title>
   <meta name="theme-color" content="#030712" />
   <style>
@@ -98,6 +98,11 @@
         opacity: 0;
       }
     }
+    @keyframes spin {
+      to {
+        transform: rotate(360deg);
+      }
+    }
     h1 {
       font-size: 1.5rem;
       font-weight: 700;
@@ -177,7 +182,7 @@
     <p>Link-Snap is running in offline mode. Connect to the internet to access live link analytics, bio updates, and remote features.</p>
 
     <div class="btn-group">
-      <button class="retry-btn" id="retryBtn" onclick="tryReconnect()">
+      <button class="retry-btn" id="retryBtn" type="button">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" id="refreshIcon">
           <polyline points="23 4 23 10 17 10"></polyline>
           <polyline points="1 20 1 14 7 14"></polyline>
@@ -189,35 +194,6 @@
     </div>
   </div>
 
-  <script>
-    function tryReconnect() {
-      const btn = document.getElementById('retryBtn');
-      const text = document.getElementById('btnText');
-      const icon = document.getElementById('refreshIcon');
-      btn.disabled = true;
-      text.textContent = 'Checking connection...';
-      icon.style.animation = 'spin 1s linear infinite';
-
-      fetch('/api/health', { method: 'HEAD', cache: 'no-store' })
-        .then(function(res) {
-          if (res && res.ok) {
-            window.location.reload();
-          } else {
-            throw new Error('Server not ready');
-          }
-        })
-        .catch(function() {
-          setTimeout(function() {
-            btn.disabled = false;
-            text.textContent = 'Try Reconnecting';
-            icon.style.animation = '';
-          }, 1000);
-        });
-    }
-
-    window.addEventListener('online', function() {
-      window.location.reload();
-    });
-  </script>
+  <script src="/offline.js" defer></script>
 </body>
 </html>

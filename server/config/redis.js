@@ -7,7 +7,29 @@ let redisDriver = null;
 
 let connectionPromise = null;
 
-export const isRedisConfigured = () => true; // Always attempt connection (TCP fallback -> Upstash -> Memory)
+/**
+ * Redact embedded username/password credentials from a Redis URL before logging.
+ */
+export const maskRedisUrl = (rawUrl) => {
+    if (!rawUrl || typeof rawUrl !== 'string') return '';
+    try {
+        const parsed = new URL(rawUrl);
+        if (parsed.username || parsed.password) {
+            parsed.username = parsed.username ? '***' : '';
+            parsed.password = parsed.password ? '***' : '';
+        }
+        return parsed.toString();
+    } catch {
+        return rawUrl.replace(/(\/\/)([^/@]+)@/, '$1***@');
+    }
+};
+
+export const isRedisConfigured = () => Boolean(
+    redisClient ||
+    process.env.REDIS_URL ||
+    process.env.REDIS_HOST ||
+    (process.env.UPSTASH_REDIS_REST_URL && process.env.UPSTASH_REDIS_REST_TOKEN)
+);
 
 export const connectRedis = async () => {
     if (redisClient) return redisClient;
@@ -16,17 +38,19 @@ export const connectRedis = async () => {
     connectionPromise = (async () => {
         // 1. Prefer Local or explicit TCP Redis first
         const tcpUrl = process.env.REDIS_URL || `redis://${process.env.REDIS_HOST || '127.0.0.1'}:${process.env.REDIS_PORT || 6379}`;
-        
+        const safeTcpUrl = maskRedisUrl(tcpUrl);
+
         try {
-            logger.info(`[Redis] Attempting TCP connection to ${tcpUrl}...`);
+            logger.info(`[Redis] Attempting TCP connection to ${safeTcpUrl}...`);
             const client = new Redis(tcpUrl, {
                 // ioredis v6 defaults to RESP3 (HELLO 3). If your proxy doesn't support it, uncomment the line below.
-                // protocol: 2, 
+                // protocol: 2,
+                connectTimeout: 3000, // Fail fast on unreachable OCI/firewall drops during probe
                 enableReadyCheck: true,
                 maxRetriesPerRequest: 1, // Only retry once during probing
                 retryStrategy: (times) => {
                     if (times > 0) return null; // Stop retrying immediately if probe fails
-                    return 0; 
+                    return 0;
                 }
             });
 
@@ -47,14 +71,14 @@ export const connectRedis = async () => {
             // Success! Reconfigure for normal resilient operation
             client.options.maxRetriesPerRequest = 3;
             client.options.retryStrategy = (times) => Math.min(times * 200, 5000);
-            
+
             // Programmatically enforce noeviction to prevent BullMQ job loss and warnings
             try {
                 await client.config('SET', 'maxmemory-policy', 'noeviction');
             } catch (configErr) {
                 logger.warn('[Redis] Could not set maxmemory-policy to noeviction. If using managed Redis, ignore this. ' + configErr.message);
             }
-            
+
             client.on('error', (err) => {
                 if (err.code === 'ECONNREFUSED' && !process.env.REDIS_URL && !process.env.REDIS_HOST) return; // Mute log noise locally
                 logger.warn('[Redis] TCP client error: ' + err.message);
@@ -65,7 +89,7 @@ export const connectRedis = async () => {
             logger.info('[Redis] TCP Redis client initialised and connected.');
             return redisClient;
         } catch (err) {
-            logger.warn(`[Redis] TCP connection to ${tcpUrl} failed: ${err.message}. Falling back...`);
+            logger.warn(`[Redis] TCP connection to ${safeTcpUrl} failed: ${err.message}. Falling back...`);
         }
 
         // 2. Try Upstash HTTP REST fallback if TCP failed
@@ -113,6 +137,7 @@ export const disconnectRedis = async () => {
     const driver = redisDriver;
     redisClient = null;
     redisDriver = null;
+    connectionPromise = null;
 
     if (driver === 'tcp') {
         try {
@@ -128,13 +153,22 @@ export const disconnectRedis = async () => {
     logger.info('[Redis] Upstash HTTP client released.');
 };
 
-const deserialize = (raw) => {
+export const deserialize = (raw) => {
     if (raw === null || raw === undefined || typeof raw !== 'string') return raw;
-    try {
-        return JSON.parse(raw);
-    } catch {
-        return raw;
+    if (raw === 'true') return true;
+    if (raw === 'false') return false;
+    const trimmed = raw.trim();
+    if (
+        (trimmed.startsWith('{') && trimmed.endsWith('}')) ||
+        (trimmed.startsWith('[') && trimmed.endsWith(']'))
+    ) {
+        try {
+            return JSON.parse(trimmed);
+        } catch {
+            return raw;
+        }
     }
+    return raw;
 };
 
 export const redisGet = async (key) => {
@@ -151,24 +185,81 @@ export const redisGet = async (key) => {
 
 export const redisSet = async (key, ttlSeconds, value) => {
     const client = redisClient;
-    if (!client) return;
+    if (!client) return false;
     try {
         const payload = getRedisDriver() === 'tcp' && typeof value !== 'string' 
             ? JSON.stringify(value) 
             : value;
         await client.setex(key, ttlSeconds, payload);
+        return true;
     } catch (err) {
         logger.warn('[Redis] SET ' + key + ' failed: ' + err.message);
+        return false;
     }
 };
 
 export const redisDel = async (...keys) => {
     const client = redisClient;
-    if (!client || keys.length === 0) return;
+    const flatKeys = keys.flat().filter(Boolean);
+    if (!client || flatKeys.length === 0) return;
     try {
-        await client.del(...keys);
+        await client.del(...flatKeys);
     } catch (err) {
-        logger.warn('[Redis] DEL ' + keys.join(',') + ' failed: ' + err.message);
+        logger.warn('[Redis] DEL ' + flatKeys.join(',') + ' failed: ' + err.message);
+    }
+};
+
+export const redisUnlink = async (...keys) => {
+    const client = redisClient;
+    const flatKeys = keys.flat().filter(Boolean);
+    if (!client || flatKeys.length === 0) return 0;
+
+    let removed = 0;
+    const CHUNK_SIZE = 500;
+    for (let i = 0; i < flatKeys.length; i += CHUNK_SIZE) {
+        const chunk = flatKeys.slice(i, i + CHUNK_SIZE);
+        try {
+            if (typeof client.unlink === 'function') {
+                const count = await client.unlink(...chunk);
+                removed += Number(count) || chunk.length;
+            } else {
+                const count = await client.del(...chunk);
+                removed += Number(count) || chunk.length;
+            }
+        } catch (err) {
+            // Fallback to DEL if UNLINK is unsupported on an older proxy
+            try {
+                const count = await client.del(...chunk);
+                removed += Number(count) || chunk.length;
+            } catch (delErr) {
+                logger.warn('[Redis] UNLINK/DEL failed: ' + (delErr?.message || err.message));
+            }
+        }
+    }
+    return removed;
+};
+
+export const redisMGet = async (...keys) => {
+    const client = redisClient;
+    const flatKeys = keys.flat().filter(Boolean);
+    if (!client || flatKeys.length === 0) return [];
+
+    const results = [];
+    const CHUNK_SIZE = 200;
+    try {
+        for (let i = 0; i < flatKeys.length; i += CHUNK_SIZE) {
+            const chunk = flatKeys.slice(i, i + CHUNK_SIZE);
+            const rawValues = await client.mget(...chunk);
+            if (Array.isArray(rawValues)) {
+                for (const raw of rawValues) {
+                    results.push(raw === null || raw === undefined ? null : deserialize(raw));
+                }
+            }
+        }
+        return results;
+    } catch (err) {
+        logger.warn('[Redis] MGET failed: ' + err.message);
+        return [];
     }
 };
 
@@ -180,12 +271,63 @@ end
 return count
 `;
 
+const RELEASE_LOCK_LUA = `
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+    return redis.call('DEL', KEYS[1])
+else
+    return 0
+end
+`;
+
+export const redisAcquireLock = async (key, token, ttlSeconds) => {
+    const client = redisClient;
+    if (!client) return false;
+    const ttl = Math.max(1, Math.ceil(Number(ttlSeconds) || 1));
+    const lockToken = String(token);
+    try {
+        let res;
+        if (redisDriver === 'tcp') {
+            res = await client.set(key, lockToken, 'EX', ttl, 'NX');
+        } else {
+            res = await client.set(key, lockToken, { ex: ttl, nx: true });
+        }
+        return res === 'OK' || res === true || res === 1;
+    } catch (err) {
+        logger.warn('[Redis] Acquire lock ' + key + ' failed: ' + err.message);
+        return false;
+    }
+};
+
+export const redisReleaseLock = async (key, token) => {
+    const client = redisClient;
+    if (!client) return false;
+    const lockToken = String(token);
+    try {
+        let res;
+        if (typeof client.eval === 'function') {
+            if (redisDriver === 'tcp') {
+                res = await client.eval(RELEASE_LOCK_LUA, 1, key, lockToken);
+            } else {
+                res = await client.eval(RELEASE_LOCK_LUA, [key], [lockToken]);
+            }
+            return Number(res) === 1;
+        }
+        return false;
+    } catch (err) {
+        logger.warn('[Redis] Release lock ' + key + ' failed: ' + err.message);
+        return false;
+    }
+};
+
 export const redisIncr = async (key, safetyTtlSeconds = 604800) => {
     const client = redisClient;
     if (!client) return null;
     try {
-        if (redisDriver === 'tcp' && typeof client.eval === 'function') {
-            return await client.eval(INCR_EXPIRE_LUA, 1, key, safetyTtlSeconds);
+        if (typeof client.eval === 'function') {
+            if (redisDriver === 'tcp') {
+                return await client.eval(INCR_EXPIRE_LUA, 1, key, safetyTtlSeconds);
+            }
+            return await client.eval(INCR_EXPIRE_LUA, [key], [safetyTtlSeconds]);
         }
         const count = await client.incr(key);
         if (count === 1) await client.expire(key, safetyTtlSeconds);
@@ -224,6 +366,45 @@ export const redisScan = async (cursor, matchPattern, count = 100) => {
     }
 };
 
+/**
+ * Pure cursor-normalized SCAN loop helper (safe against ioredis string "0" cursors).
+ */
+export const scanAllWithClient = async (scanFn, pattern, count = 100, maxIterations = 10000) => {
+    const keys = [];
+    const seen = new Set();
+    let cursor = '0';
+    let iterations = 0;
+
+    do {
+        const result = await scanFn(cursor, pattern, count);
+        if (!Array.isArray(result) || result.length < 2) break;
+        const [nextCursor, batch] = result;
+        if (Array.isArray(batch)) {
+            for (const k of batch) {
+                if (!seen.has(k)) {
+                    seen.add(k);
+                    keys.push(k);
+                }
+            }
+        }
+        cursor = (nextCursor === null || nextCursor === undefined) ? '0' : String(nextCursor);
+        iterations++;
+    } while (cursor !== '0' && iterations < maxIterations);
+
+    return keys;
+};
+
+export const redisScanAll = async (pattern, count = 100) => {
+    const client = redisClient;
+    if (!client) return [];
+    try {
+        return await scanAllWithClient(redisScan, pattern, count);
+    } catch (err) {
+        logger.warn('[Redis] SCAN ALL failed for ' + pattern + ': ' + err.message);
+        return [];
+    }
+};
+
 // Export functions for external use
 
 export default {
@@ -231,10 +412,16 @@ export default {
     get: getRedisClient,
     check: checkRedisConnection,
     disconnect: disconnectRedis,
+    maskUrl: maskRedisUrl,
     safeGet: redisGet,
     safeSet: redisSet,
     safeDel: redisDel,
+    safeUnlink: redisUnlink,
+    safeMGet: redisMGet,
     safeIncr: redisIncr,
     safeGetDel: redisGetDel,
     safeScan: redisScan,
+    safeScanAll: redisScanAll,
+    acquireLock: redisAcquireLock,
+    releaseLock: redisReleaseLock,
 };

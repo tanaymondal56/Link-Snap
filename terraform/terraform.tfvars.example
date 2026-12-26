@@ -19,8 +19,20 @@ compartment_ocid = "ocid1.compartment.oc1..xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
 # Your SSH public key content (paste the full key string, not a file path)
 ssh_public_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI... your@email.com"
 
+# Compute sizing (OCI Always Free A1.Flex cap: 4 OCPUs, 24 GB RAM)
+# Control-plane defaults to 1 OCPU / 4 GB; primary backend worker defaults to 2 OCPUs / 12 GB RAM.
+frontend_ocpus         = 1
+frontend_memory_in_gbs = 4
+backend_ocpus          = 2
+backend_memory_in_gbs  = 12
+
+# Pinned K3s cluster version (keep master & worker identical)
+k3s_version = "v1.37.4+k3s1"
+
+# CIDR range allowed to reach SSH (port 22).
+# Set to your static admin IP (/32) — NEVER use 0.0.0.0/0.
+ssh_admin_cidr = "203.0.113.10/32"
+
 # CIDR range allowed to reach the K8s API server (port 6443).
-# Set to your static IP or GitHub Actions egress IP range.
-# Run: curl ifconfig.me to find your current IP, then append /32
-# GitHub Actions IPs: https://api.github.com/meta (actions key)
-kubectl_access_cidr = "0.0.0.0/0"  # Restrict this for production hardening!
+# Set to your static admin IP (/32) or VPN/tunnel CIDR — NEVER use 0.0.0.0/0.
+kubectl_access_cidr = "203.0.113.10/32"

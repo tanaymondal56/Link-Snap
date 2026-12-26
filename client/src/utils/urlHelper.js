@@ -71,3 +71,39 @@ export const getDisplayShortUrl = (shortId, options = {}) => {
 export const getShortPath = (shortId) => {
     return `/${shortId}`;
 };
+
+/**
+ * Strictly sanitize a URL before using it in an href attribute or navigation target.
+ * Uses an explicit protocol allowlist (http:, https:, mailto:, or single-slash relative paths)
+ * to block javascript:, data:, vbscript:, file:, blob:, and protocol-relative // URLs.
+ *
+ * @param {string} url
+ * @returns {string} Safe URL or '#'
+ */
+export const sanitizeHref = (url) => {
+    if (!url || typeof url !== 'string') return '#';
+    const trimmed = url.trim();
+    if (!trimmed) return '#';
+
+    // Reject control characters anywhere in scheme/start
+    // eslint-disable-next-line no-control-regex
+    if (/[\u0000-\u001F\u007F]/.test(trimmed)) {
+        return '#';
+    }
+
+    // Allow safe same-origin relative paths (e.g. '/pricing'), explicitly blocking protocol-relative '//'
+    if (trimmed.startsWith('/')) {
+        return trimmed.startsWith('//') ? '#' : trimmed;
+    }
+
+    try {
+        const parsed = new URL(trimmed);
+        const protocol = parsed.protocol.toLowerCase();
+        if (protocol === 'http:' || protocol === 'https:' || protocol === 'mailto:') {
+            return trimmed;
+        }
+        return '#';
+    } catch {
+        return '#';
+    }
+};

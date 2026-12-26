@@ -1,4 +1,5 @@
-import { useState, useEffect, lazy, Suspense, flushSync } from 'react';
+import { useState, useEffect, lazy, Suspense } from 'react';
+import { flushSync } from 'react-dom';
 import { Link } from 'react-router';
 import {
   ArrowLeft,

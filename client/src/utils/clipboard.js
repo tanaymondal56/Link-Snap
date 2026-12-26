@@ -58,6 +58,7 @@ export async function copyToClipboard(text, options = {}) {
       textArea.style.boxShadow = 'none';
       textArea.style.background = 'transparent';
       textArea.style.opacity = '0';
+      textArea.setAttribute('readonly', '');
       textArea.setAttribute('aria-hidden', 'true');
 
       document.body.appendChild(textArea);
@@ -69,7 +70,7 @@ export async function copyToClipboard(text, options = {}) {
       document.body.removeChild(textArea);
 
       if (activeElement && typeof activeElement.focus === 'function') {
-        activeElement.focus();
+        activeElement.focus({ preventScroll: true });
       }
 
       if (successful) {

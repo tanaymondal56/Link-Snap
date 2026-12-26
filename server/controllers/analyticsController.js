@@ -2,7 +2,7 @@ import Analytics from '../models/Analytics.js';
 import Url from '../models/Url.js';
 import logger from '../utils/logger.js';
 import { TIERS, getEffectiveTier } from '../services/subscriptionService.js';
-import { redisGet, redisSet, redisDel, redisScan } from '../config/redis.js';
+import { redisGet, redisSet, redisIncr } from '../config/redis.js';
 import zlib from 'node:zlib';
 import { promisify } from 'node:util';
 
@@ -60,8 +60,15 @@ export const getUrlAnalytics = async (req, res) => {
             }
         }
 
-        // 4. Check Redis cache — keyed by url._id + tier + timezone to prevent cross-tier and cross-tz data leaks
-        const cacheKey = `ls:analytics:${url._id}:${tier}:${encodeURIComponent(validTz)}`;
+        // 4. Check Redis cache — keyed by url._id + O(1) owner/url version counters + tier + timezone
+        const ownerIdStr = url.createdBy ? (url.createdBy._id || url.createdBy).toString() : 'anon';
+        const [userVerRaw, urlVerRaw] = await Promise.all([
+            ownerIdStr !== 'anon' ? redisGet(`ls:analytics:ver:${ownerIdStr}`).catch(() => null) : Promise.resolve(null),
+            redisGet(`ls:analytics:urlver:${url._id}`).catch(() => null),
+        ]);
+        const userVer = userVerRaw ?? '0';
+        const urlVer = urlVerRaw ?? '0';
+        const cacheKey = `ls:analytics:${url._id}:v${userVer}:${urlVer}:${tier}:${encodeURIComponent(validTz)}`;
         let cached = await redisGet(cacheKey);
         
         // Handle decompression if payload was gzipped
@@ -162,49 +169,24 @@ export const getUrlAnalytics = async (req, res) => {
 };
 
 /**
- * Invalidate cached analytics for a specific URL.
- * Called when a link is deleted or when an admin forces a refresh.
- * Purges all keys matching ls:analytics:${urlId}:* across all tiers and timezones.
+ * Invalidate cached analytics for a specific URL in O(1) using a Redis version counter.
+ * Eliminates expensive Redis SCAN storms across tiers and timezones.
  */
 export const invalidateAnalyticsCache = async (urlId) => {
     try {
-        let cursor = 0;
-        do {
-            const [nextCursor, keys] = await redisScan(cursor, `ls:analytics:${urlId}:*`, 100);
-            if (keys && keys.length > 0) {
-                await redisDel(...keys);
-            }
-            cursor = Number(nextCursor) === 0 ? 0 : nextCursor;
-        } while (cursor !== 0);
+        await redisIncr(`ls:analytics:urlver:${urlId}`, 86400);
     } catch (err) {
         logger.error(`[Analytics] Failed to invalidate analytics cache for ${urlId}: ${err.message}`);
     }
-
-    // Direct fallback deletion for standard UTC and legacy keys
-    await redisDel(
-        `ls:analytics:${urlId}:free:UTC`,
-        `ls:analytics:${urlId}:pro:UTC`,
-        `ls:analytics:${urlId}:business:UTC`,
-        `ls:analytics:${urlId}:free`,
-        `ls:analytics:${urlId}:pro`,
-        `ls:analytics:${urlId}:business`
-    ).catch(() => {});
 };
 
 /**
- * Invalidate all cached analytics for a specific user.
- * Called when a user's subscription tier changes.
+ * Invalidate all cached analytics for a specific user in O(1) using a single Redis version counter.
+ * Called when a user's subscription tier changes (replaces 50-per-URL SCAN storms).
  */
 export const invalidateUserAnalyticsCache = async (userId) => {
     try {
-        const userUrls = await Url.find({ createdBy: userId }).select('_id').lean();
-        if (!userUrls.length) return;
-        
-        // Purge analytics keys for each user URL using pattern deletion
-        const BATCH_SIZE = 50;
-        for (let i = 0; i < userUrls.length; i += BATCH_SIZE) {
-            await Promise.all(userUrls.slice(i, i + BATCH_SIZE).map(u => invalidateAnalyticsCache(u._id)));
-        }
+        await redisIncr(`ls:analytics:ver:${userId}`, 86400);
     } catch (err) {
         logger.error(`[Analytics] Failed to invalidate user cache: ${err.message}`);
     }

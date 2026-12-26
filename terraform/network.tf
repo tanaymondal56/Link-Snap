@@ -45,6 +45,8 @@ resource "oci_core_route_table" "private_rt" {
 }
 
 # ─── SECURITY LISTS ────────────────────────────────────────────────────────────
+# Zero-trust ingress: NO public HTTP (80) or HTTPS (443) ports are exposed on the host.
+# All application traffic enters exclusively via outbound Cloudflare Tunnel pods.
 resource "oci_core_security_list" "public_sl" {
   compartment_id = var.compartment_ocid
   display_name   = "linksnap-public-sl"
@@ -55,7 +57,7 @@ resource "oci_core_security_list" "public_sl" {
     protocol    = "all"
   }
 
-  # SSH — restricted via var.ssh_admin_cidr. Set your admin IP in tfvars.
+  # SSH — restricted via var.ssh_admin_cidr (defaults to VPC-internal; set your /32 IP in tfvars)
   ingress_security_rules {
     protocol = "6" # TCP
     source   = var.ssh_admin_cidr
@@ -65,27 +67,7 @@ resource "oci_core_security_list" "public_sl" {
     }
   }
 
-  # HTTP
-  ingress_security_rules {
-    protocol = "6" # TCP
-    source   = "0.0.0.0/0"
-    tcp_options {
-      min = 80
-      max = 80
-    }
-  }
-
-  # HTTPS
-  ingress_security_rules {
-    protocol = "6" # TCP
-    source   = "0.0.0.0/0"
-    tcp_options {
-      min = 443
-      max = 443
-    }
-  }
-
-  # Kubernetes API — restricted to VPC internal only (GitHub Actions must use tunnel or bastion)
+  # Kubernetes API — internal VPC nodes (worker -> master join & cluster comms)
   ingress_security_rules {
     protocol = "6" # TCP
     source   = "10.0.0.0/16"
@@ -95,17 +77,20 @@ resource "oci_core_security_list" "public_sl" {
     }
   }
 
-  # Kubernetes API — from GitHub Actions runner IPs (add your CI IP range or manage via VPN)
-  ingress_security_rules {
-    protocol = "6" # TCP
-    source   = var.kubectl_access_cidr
-    tcp_options {
-      min = 6443
-      max = 6443
+  # Kubernetes API — external admin/CI access only when explicitly configured outside VPC CIDR
+  dynamic "ingress_security_rules" {
+    for_each = var.kubectl_access_cidr != "10.0.0.0/16" ? [var.kubectl_access_cidr] : []
+    content {
+      protocol = "6" # TCP
+      source   = ingress_security_rules.value
+      tcp_options {
+        min = 6443
+        max = 6443
+      }
     }
   }
-  
-  # Allow all internal VPC traffic
+
+  # Allow all internal VPC traffic (includes Flannel VXLAN UDP 8472 & Kubelet TCP 10250)
   ingress_security_rules {
     protocol = "all"
     source   = "10.0.0.0/16"

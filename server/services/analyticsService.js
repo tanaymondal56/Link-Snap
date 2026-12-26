@@ -2,15 +2,49 @@ import Analytics from '../models/Analytics.js';
 import { UAParser } from 'ua-parser-js';
 import { getUserIP } from '../middleware/strictProxyGate.js';
 import { getRedisClient } from '../config/redis.js';
+import logger from '../utils/logger.js';
 
 // Buffer configuration
 const BATCH_SIZE = 100;
 const FLUSH_INTERVAL = 5000; // 5 seconds
+const MAX_REDIS_QUEUE_LEN = 50000;
+const REDIS_QUEUE_TTL_SEC = 24 * 60 * 60; // 24h safety TTL
+const MAX_MEMORY_BUFFER = 10000;
+
+const PERMANENT_MONGO_CODES = new Set([2, 14, 121, 11000, 11001, 16755]);
+const PERMANENT_ERROR_NAMES = new Set(['ValidationError', 'CastError', 'StrictModeError']);
+
 let isFlushing = false;
 let analyticsBuffer = []; // Fallback for single-pod mode
 let flushTimer = null;
 
 const REDIS_QUEUE_KEY = 'ls:analytics:queue';
+
+/**
+ * Filter a failed insertMany batch down to only transiently failed items.
+ * Never re-queues already-inserted documents or permanent validation/duplicate poison pills.
+ */
+const extractRetryableItems = (items, dbError) => {
+    if (!Array.isArray(items) || items.length === 0) return [];
+
+    if (Array.isArray(dbError?.writeErrors) && dbError.writeErrors.length > 0) {
+        const retryable = [];
+        for (const we of dbError.writeErrors) {
+            if (PERMANENT_MONGO_CODES.has(we.code)) continue;
+            if (typeof we.index === 'number' && we.index >= 0 && we.index < items.length) {
+                retryable.push(items[we.index]);
+            }
+        }
+        return retryable;
+    }
+
+    if (PERMANENT_ERROR_NAMES.has(dbError?.name) || PERMANENT_MONGO_CODES.has(dbError?.code)) {
+        return [];
+    }
+
+    // Transient network/server failure affecting the entire batch
+    return items;
+};
 
 const flushBuffer = async () => {
     if (isFlushing) return;
@@ -28,11 +62,16 @@ const flushBuffer = async () => {
                 if (!items || items.length === 0) break;
 
                 const bufferToInsert = [];
+                const serializedItems = [];
                 for (const item of items) {
                     try {
-                        bufferToInsert.push(typeof item === 'string' ? JSON.parse(item) : item);
+                        const parsed = typeof item === 'string' ? JSON.parse(item) : item;
+                        if (parsed && typeof parsed === 'object') {
+                            bufferToInsert.push(parsed);
+                            serializedItems.push(typeof item === 'string' ? item : JSON.stringify(parsed));
+                        }
                     } catch (e) {
-                        console.error('[Analytics] Failed to parse queued item:', e);
+                        logger.error(`[Analytics] Failed to parse queued item: ${e.message}`);
                     }
                 }
 
@@ -40,10 +79,19 @@ const flushBuffer = async () => {
                     try {
                         await Analytics.insertMany(bufferToInsert, { ordered: false });
                     } catch (dbError) {
-                        console.error('[Analytics] DB insert failed. Restoring data to Redis...', dbError.message);
-                        // Data safety backup: if DB fails, push the items back to the head of the queue
-                        await redis.lpush(REDIS_QUEUE_KEY, ...items);
-                        break;
+                        const retryableRaw = extractRetryableItems(serializedItems, dbError);
+                        const dropped = serializedItems.length - retryableRaw.length;
+                        logger.error(
+                            `[Analytics] DB insert failed (${dbError.message}). Re-queuing ${retryableRaw.length} transient item(s), dropping/already-inserted ${dropped}.`
+                        );
+                        if (retryableRaw.length > 0) {
+                            const restorePipe = redis.pipeline();
+                            restorePipe.lpush(REDIS_QUEUE_KEY, ...retryableRaw);
+                            restorePipe.ltrim(REDIS_QUEUE_KEY, -MAX_REDIS_QUEUE_LEN, -1);
+                            restorePipe.expire(REDIS_QUEUE_KEY, REDIS_QUEUE_TTL_SEC);
+                            await restorePipe.exec();
+                            break;
+                        }
                     }
                 }
                 drainedBatches++;
@@ -56,13 +104,22 @@ const flushBuffer = async () => {
                 try {
                     await Analytics.insertMany(bufferToInsert, { ordered: false });
                 } catch (dbError) {
-                    console.error('[Analytics] DB insert failed. Restoring data to memory...', dbError.message);
-                    analyticsBuffer.unshift(...bufferToInsert);
+                    const retryable = extractRetryableItems(bufferToInsert, dbError);
+                    const dropped = bufferToInsert.length - retryable.length;
+                    logger.error(
+                        `[Analytics] DB insert failed (${dbError.message}). Restoring ${retryable.length} transient item(s) to memory, dropping/already-inserted ${dropped}.`
+                    );
+                    if (retryable.length > 0) {
+                        analyticsBuffer.unshift(...retryable);
+                        if (analyticsBuffer.length > MAX_MEMORY_BUFFER) {
+                            analyticsBuffer.length = MAX_MEMORY_BUFFER;
+                        }
+                    }
                 }
             }
         }
     } catch (error) {
-        console.error('[Analytics] Flush Error:', error);
+        logger.error(`[Analytics] Flush Error: ${error.message}`);
     } finally {
         isFlushing = false;
     }
@@ -149,23 +206,29 @@ export const trackVisit = async (urlId, req, extras = {}) => {
         const redis = getRedisClient();
         
         if (redis) {
-            // Push to Redis queue
-            const length = await redis.rpush(REDIS_QUEUE_KEY, JSON.stringify(analyticsData));
+            // Push to Redis queue with bounded length (LTRIM) and 24h safety TTL in 1 pipeline roundtrip
+            const pipe = redis.pipeline();
+            pipe.rpush(REDIS_QUEUE_KEY, JSON.stringify(analyticsData));
+            pipe.ltrim(REDIS_QUEUE_KEY, -MAX_REDIS_QUEUE_LEN, -1);
+            pipe.expire(REDIS_QUEUE_KEY, REDIS_QUEUE_TTL_SEC);
+            const pipeRes = await pipe.exec();
+            const first = Array.isArray(pipeRes) ? pipeRes[0] : null;
+            const length = Number(Array.isArray(first) ? first[1] : first) || 0;
             if (length >= BATCH_SIZE && !isFlushing) {
-                flushBuffer();
+                flushBuffer().catch((err) => logger.error(`[Analytics] Triggered flush error: ${err.message}`));
             }
         } else {
             // Fallback to memory with emergency OOM cap (max 10,000 items)
-            if (analyticsBuffer.length < 10000) {
+            if (analyticsBuffer.length < MAX_MEMORY_BUFFER) {
                 analyticsBuffer.push(analyticsData);
             }
             if (analyticsBuffer.length >= BATCH_SIZE && !isFlushing) {
-                flushBuffer();
+                flushBuffer().catch((err) => logger.error(`[Analytics] Triggered memory flush error: ${err.message}`));
             }
         }
 
     } catch (error) {
-        console.error('Analytics Tracking Error:', error);
+        logger.error(`[Analytics] Tracking Error: ${error.message}`);
     }
 };
 

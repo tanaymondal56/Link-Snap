@@ -32,7 +32,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: client/node_modules
-          key: client-node-modules-${{ hashFiles('client/package-lock.json') }}
+          key: client-node-modules-${{ runner.os }}-${{ hashFiles('.nvmrc') }}-${{ hashFiles('client/package-lock.json') }}
       - name: Install dependencies
         if: steps.client-cache.outputs.cache-hit != 'true'
         working-directory: ./client
@@ -60,7 +60,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: server/node_modules
-          key: server-node-modules-${{ hashFiles('server/package-lock.json') }}
+          key: server-node-modules-${{ runner.os }}-${{ hashFiles('.nvmrc') }}-${{ hashFiles('server/package-lock.json') }}
       - name: Install dependencies
         if: steps.server-cache.outputs.cache-hit != 'true'
         working-directory: ./server
@@ -90,8 +90,28 @@ jobs:
       - name: Install kubeconform
         if: steps.kubeconform-cache.outputs.cache-hit != 'true'
         run: |
-          curl -sL https://github.com/yannh/kubeconform/releases/download/v0.8.0/kubeconform-linux-amd64.tar.gz \
-            | tar xz -C "$HOME/.local/bin"
+          KUBECONFORM_SHA256="9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883"
+          curl -sSfL -o /tmp/kubeconform.tar.gz \
+            https://github.com/yannh/kubeconform/releases/download/v0.8.0/kubeconform-linux-amd64.tar.gz
+          echo "${KUBECONFORM_SHA256}  /tmp/kubeconform.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/kubeconform.tar.gz -C "$HOME/.local/bin"
+          rm -f /tmp/kubeconform.tar.gz
+      - name: Cache kustomize binary
+        id: kustomize-cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.local/bin/kustomize
+          key: kustomize-bin-v5.8.3-amd64
+      - name: Install kustomize
+        if: steps.kustomize-cache.outputs.cache-hit != 'true'
+        run: |
+          KUSTOMIZE_VERSION=v5.8.3
+          KUSTOMIZE_SHA256="cb9e31198d3f63b44848bd0afc4c8efc56e6cfef9c93a4a39a211940e6decd61"
+          curl -sSfL -o /tmp/kustomize.tar.gz \
+            "https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2F${KUSTOMIZE_VERSION}/kustomize_${KUSTOMIZE_VERSION}_linux_amd64.tar.gz"
+          echo "${KUSTOMIZE_SHA256}  /tmp/kustomize.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/kustomize.tar.gz -C "$HOME/.local/bin"
+          rm -f /tmp/kustomize.tar.gz
       - name: Cache kubeconform schemas
         uses: actions/cache@v6
         with:
@@ -103,6 +123,8 @@ jobs:
         run: |
           mkdir -p "$HOME/.kubeconform/cache"
           kubeconform -cache "$HOME/.kubeconform/cache" -strict -summary -ignore-missing-schemas k8s/
+          kustomize build k8s/overlays/production | kubeconform -cache "$HOME/.kubeconform/cache" -strict -summary
+          kustomize build k8s/overlays/beta | kubeconform -cache "$HOME/.kubeconform/cache" -strict -summary
 
   lint-workflows:
     name: Lint GitHub Actions Workflows
@@ -122,8 +144,13 @@ jobs:
       - name: Install actionlint
         if: steps.actionlint-cache.outputs.cache-hit != 'true'
         run: |
-          bash <(curl -sL https://raw.githubusercontent.com/rhysd/actionlint/main/scripts/download-actionlint.bash)
-          mv ./actionlint "$HOME/.local/bin/actionlint"
+          ACTIONLINT_VERSION=1.7.12
+          ACTIONLINT_SHA256="8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
+          curl -sSfL -o /tmp/actionlint.tar.gz \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          echo "${ACTIONLINT_SHA256}  /tmp/actionlint.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/actionlint.tar.gz -C "$HOME/.local/bin" actionlint
+          rm -f /tmp/actionlint.tar.gz
       - name: Run actionlint
         run: actionlint
 

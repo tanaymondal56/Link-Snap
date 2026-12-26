@@ -52,6 +52,7 @@ const appealSchema = new mongoose.Schema({
 
 // Index for efficient querying
 appealSchema.index({ userId: 1, createdAt: -1 });
+appealSchema.index({ userId: 1, bannedAt: 1 });
 appealSchema.index({ status: 1, createdAt: -1 });
 
 // Limit one pending appeal per user

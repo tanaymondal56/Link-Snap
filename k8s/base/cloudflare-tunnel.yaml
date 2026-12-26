@@ -40,8 +40,8 @@ spec:
                       - arm64
       containers:
         - name: cloudflared
-          image: cloudflare/cloudflared:latest
-          imagePullPolicy: Always
+          image: cloudflare/cloudflared:2026.12.2
+          imagePullPolicy: IfNotPresent
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -64,8 +64,8 @@ spec:
               cpu: "100m"
               memory: "128Mi"
             limits:
-              cpu: "100m"
-              memory: "128Mi"
+              cpu: "250m"
+              memory: "256Mi"
           livenessProbe:
             httpGet:
               path: /ready

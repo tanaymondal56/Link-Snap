@@ -50,6 +50,36 @@ variable "instance_shape" {
   type        = string
 }
 
+variable "frontend_ocpus" {
+  description = "OCPUs allocated to the K3s control-plane node"
+  type        = number
+  default     = 1
+}
+
+variable "frontend_memory_in_gbs" {
+  description = "Memory (GB) allocated to the K3s control-plane node"
+  type        = number
+  default     = 4
+}
+
+variable "backend_ocpus" {
+  description = "OCPUs allocated to the primary K3s backend worker node (default: 2 OCPUs)"
+  type        = number
+  default     = 2
+}
+
+variable "backend_memory_in_gbs" {
+  description = "Memory (GB) allocated to the primary K3s backend worker node (default: 12 GB RAM)"
+  type        = number
+  default     = 12
+}
+
+variable "k3s_version" {
+  description = "Pinned K3s release version installed on both master and worker nodes"
+  type        = string
+  default     = "v1.37.4+k3s1"
+}
+
 variable "operating_system" {
   description = "OS name filter for image lookup"
   default     = "Canonical Ubuntu"
@@ -57,19 +87,19 @@ variable "operating_system" {
 }
 
 variable "operating_system_version" {
-  description = "OS version filter for image lookup"
-  default     = "22.04"
+  description = "OS version filter for image lookup (Ubuntu 24.04 LTS)"
+  default     = "24.04"
   type        = string
 }
 
 variable "kubectl_access_cidr" {
-  description = "CIDR allowed to reach the K8s API on port 6443. Default is VPC-internal ONLY — the old default of 0.0.0.0/0 contradicted its own comment. For GitHub Actions deploys, set this explicitly in terraform.tfvars."
+  description = "CIDR allowed to reach the K8s API on port 6443. Default is VPC-internal ONLY — set to your static admin IP (/32) or VPN/tunnel CIDR in terraform.tfvars; never use 0.0.0.0/0 in production."
   type        = string
   default     = "10.0.0.0/16"
 }
 
 variable "ssh_admin_cidr" {
-  description = "CIDR allowed to reach SSH on port 22. Restrict to your admin IP/range in terraform.tfvars — leaving 0.0.0.0/0 exposes the VM to internet-wide SSH probes."
+  description = "CIDR allowed to reach SSH on port 22. Default is VPC-internal ONLY — set to your static admin IP (/32) in terraform.tfvars; never leave 0.0.0.0/0 open."
   type        = string
-  default     = "0.0.0.0/0"
+  default     = "10.0.0.0/16"
 }

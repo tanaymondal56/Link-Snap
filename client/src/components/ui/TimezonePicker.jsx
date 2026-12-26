@@ -237,23 +237,38 @@ const TIMEZONE_GROUPS = [
   }
 ];
 
-// Get current date and time in a timezone
-const getDateTimeInZone = (timezone) => {
+// Cache Intl.DateTimeFormat instances per timezone to avoid ~260 formatter allocations/sec
+const formatterCache = new Map();
+const getZoneFormatters = (timezone) => {
+  let cached = formatterCache.get(timezone);
+  if (!cached) {
+    cached = {
+      timeFmt: new Intl.DateTimeFormat('en-US', {
+        timeZone: timezone,
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: true,
+      }),
+      dateFmt: new Intl.DateTimeFormat('en-US', {
+        timeZone: timezone,
+        weekday: 'short',
+        month: 'short',
+        day: 'numeric',
+      }),
+    };
+    formatterCache.set(timezone, cached);
+  }
+  return cached;
+};
+
+// Get current date and time in a timezone using cached formatters
+const getDateTimeInZone = (timezone, now = new Date()) => {
   try {
-    const now = new Date();
-    const time = now.toLocaleTimeString('en-US', {
-      timeZone: timezone,
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: true
-    });
-    const date = now.toLocaleDateString('en-US', {
-      timeZone: timezone,
-      weekday: 'short',
-      month: 'short',
-      day: 'numeric'
-    });
-    return { time, date };
+    const { timeFmt, dateFmt } = getZoneFormatters(timezone);
+    return {
+      time: timeFmt.format(now),
+      date: dateFmt.format(now),
+    };
   } catch {
     return { time: '--:--', date: '---' };
   }
@@ -282,15 +297,26 @@ const findTimezone = (value) => {
 const TimezonePicker = ({ value, onChange }) => {
   const [isOpen, setIsOpen] = useState(false);
   const [search, setSearch] = useState('');
-  const [, forceUpdate] = useState(0); // Force re-render for live time
+  const [minuteTick, setMinuteTick] = useState(() => Math.floor(Date.now() / 60000));
   const searchInputRef = useRef(null);
   const detectedTimezone = useMemo(() => getDetectedTimezone(), []);
 
-  // Live time update while modal is open
+  // Minute-aligned clock update while open (UI displays HH:MM, not seconds)
   useEffect(() => {
     if (!isOpen) return;
-    const interval = setInterval(() => forceUpdate(n => n + 1), 1000);
-    return () => clearInterval(interval);
+    setMinuteTick(Math.floor(Date.now() / 60000));
+    let intervalId;
+    const msUntilNextMinute = 60000 - (Date.now() % 60000);
+    const timeoutId = setTimeout(() => {
+      setMinuteTick(Math.floor(Date.now() / 60000));
+      intervalId = setInterval(() => {
+        setMinuteTick(Math.floor(Date.now() / 60000));
+      }, 60000);
+    }, msUntilNextMinute);
+    return () => {
+      clearTimeout(timeoutId);
+      if (intervalId) clearInterval(intervalId);
+    };
   }, [isOpen]);
 
   // Close on escape
@@ -313,6 +339,19 @@ const TimezonePicker = ({ value, onChange }) => {
     }
   }, [isOpen]);
 
+  // Precompute formatted times once per minute while open (reused by both search and list render)
+  const tzDateTimeMap = useMemo(() => {
+    const map = new Map();
+    if (!isOpen) return map;
+    const now = new Date(minuteTick * 60000);
+    for (const group of TIMEZONE_GROUPS) {
+      for (const tz of group.timezones) {
+        map.set(tz.value, getDateTimeInZone(tz.value, now));
+      }
+    }
+    return map;
+  }, [isOpen, minuteTick]);
+
   // Filter timezones based on search (matches: city, abbr, timezone ID, region, country, time)
   const filteredGroups = useMemo(() => {
     if (!search.trim()) return TIMEZONE_GROUPS;
@@ -323,8 +362,8 @@ const TimezonePicker = ({ value, onChange }) => {
     return TIMEZONE_GROUPS.map(group => ({
       ...group,
       timezones: group.timezones.filter(tz => {
-        // Get current time for this timezone to enable time-based search
-        const tzTime = getDateTimeInZone(tz.value);
+        // Lookup cached formatted time for this timezone
+        const tzTime = tzDateTimeMap.get(tz.value) || { time: '', date: '' };
         
         // Build searchable text from all fields including keywords
         const searchableText = [
@@ -342,14 +381,17 @@ const TimezonePicker = ({ value, onChange }) => {
         return terms.every(t => searchableText.includes(t));
       })
     })).filter(group => group.timezones.length > 0);
-  }, [search]);
+  }, [search, tzDateTimeMap]);
 
   // Get display info for current value
   const currentTz = findTimezone(value);
   const displayCity = currentTz?.city || value.split('/').pop()?.replace(/_/g, ' ') || value;
   const displayAbbr = currentTz?.abbr || '';
   const isDetected = value === detectedTimezone;
-  const currentDateTime = getDateTimeInZone(value);
+  const currentDateTime = useMemo(
+    () => tzDateTimeMap.get(value) || getDateTimeInZone(value, new Date(minuteTick * 60000)),
+    [value, tzDateTimeMap, minuteTick]
+  );
 
   const handleSelect = useCallback((timezone) => {
     onChange(timezone);
@@ -445,7 +487,7 @@ const TimezonePicker = ({ value, onChange }) => {
               </div>
               {group.timezones.map((tz) => {
                 const isSelected = value === tz.value;
-                const tzDateTime = getDateTimeInZone(tz.value);
+                const tzDateTime = tzDateTimeMap.get(tz.value) || { time: '--:--', date: '---' };
                 return (
                   <button
                     key={tz.value}

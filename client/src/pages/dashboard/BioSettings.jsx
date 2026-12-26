@@ -116,18 +116,7 @@ export default function BioSettings() {
 
   const profileUrl = `${window.location.origin}/u/${user?.username}`;
 
-  // Instant Unlock Logic
-  // 1. Poll user status if locked (in case they upgrade in another tab)
-  useEffect(() => {
-    let interval;
-    if (isLocked) {
-      interval = setInterval(() => {
-        refreshUser(true);
-      }, 5000);
-    }
-    return () => clearInterval(interval);
-  }, [isLocked, refreshUser]);
-
+  // Manual subscription check (avoids continuous background /auth/refresh polling for free users)
   const handleManualRefresh = async () => {
     setCheckingStatus(true);
     await refreshUser(true);

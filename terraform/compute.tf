@@ -22,8 +22,10 @@ resource "random_password" "k3s_token" {
   special = false
 }
 
-# ─── FRONTEND NODE (Master / Control Plane / Ingress) ──────────────────────────
-# Specs: 1 OCPU, 4GB RAM — OCI A1.Flex Always Free
+# ─── CONTROL-PLANE NODE (K3s Master) ───────────────────────────────────────────
+# Default specs: 1 OCPU, 4GB RAM — OCI A1.Flex Always Free
+# Zero-trust ingress: Cloudflare Tunnel handles all external web traffic; no public 80/443,
+# no retired ingress-nginx, and no unused cert-manager installed.
 resource "oci_core_instance" "linksnap_frontend_node" {
   availability_domain = data.oci_identity_availability_domains.ads.availability_domains[0].name
   compartment_id      = var.compartment_ocid
@@ -31,8 +33,8 @@ resource "oci_core_instance" "linksnap_frontend_node" {
   shape               = var.instance_shape
 
   shape_config {
-    ocpus         = 1
-    memory_in_gbs = 4
+    ocpus         = var.frontend_ocpus
+    memory_in_gbs = var.frontend_memory_in_gbs
   }
 
   create_vnic_details {
@@ -53,57 +55,60 @@ resource "oci_core_instance" "linksnap_frontend_node" {
 #!/bin/bash
 set -euo pipefail
 exec >> /var/log/k3s-cloud-init.log 2>&1
-echo "[$(date)] Starting LinkSnap Frontend Node cloud-init..."
+echo "[$(date)] Starting LinkSnap Control-Plane Node cloud-init..."
 
-# 1. Install iptables-persistent and open required ports
+# 1. Install iptables-persistent and open ONLY required cluster/control-plane ports
+# NOTE: OCI Ubuntu images include a default INPUT REJECT rule. Flannel VXLAN (UDP 8472)
+# and Kubelet (TCP 10250) MUST be allowed within VCN 10.0.0.0/16 for cross-node pod comms & HPA.
+export DEBIAN_FRONTEND=noninteractive
 apt-get update -y
-apt-get install -y iptables-persistent netfilter-persistent
+apt-get install -y iptables-persistent netfilter-persistent curl
 
-iptables -I INPUT 6 -m state --state NEW -p tcp --dport 80 -j ACCEPT
-iptables -I INPUT 6 -m state --state NEW -p tcp --dport 443 -j ACCEPT
 iptables -I INPUT 6 -m state --state NEW -p tcp --dport 6443 -j ACCEPT
+iptables -I INPUT 6 -s 10.0.0.0/16 -p udp --dport 8472 -j ACCEPT
+iptables -I INPUT 6 -s 10.0.0.0/16 -m state --state NEW -p tcp --dport 10250 -j ACCEPT
 netfilter-persistent save
 
-# 2. Install K3s Server (disable Traefik; Nginx Ingress handles routing)
-echo "[$(date)] Installing K3s server..."
-sleep 15
-curl -sfL https://get.k3s.io | INSTALL_K3S_EXEC="--disable traefik --write-kubeconfig-mode 644" K3S_TOKEN="${random_password.k3s_token.result}" sh -
+# 2. Detect public IP so K3s server TLS cert includes it as a SAN for remote kubectl
+PUBLIC_IP=$(curl -sf --max-time 5 https://api.ipify.org || true)
+TLS_SAN_ARG=""
+if [[ -n "$PUBLIC_IP" ]]; then
+  TLS_SAN_ARG="--tls-san $${PUBLIC_IP}"
+fi
 
-# 3. Wait for K3s to be fully ready before proceeding
+# 3. Install pinned K3s Server (disable Traefik; Cloudflare Tunnel is sole ingress)
+echo "[$(date)] Installing K3s server (${var.k3s_version})..."
+sleep 10
+curl -sfL https://get.k3s.io | \
+  INSTALL_K3S_VERSION="${var.k3s_version}" \
+  INSTALL_K3S_EXEC="--disable traefik --write-kubeconfig-mode 600 $${TLS_SAN_ARG}" \
+  K3S_TOKEN="${random_password.k3s_token.result}" \
+  sh -
+
+# 4. Wait for K3s to be fully ready
 echo "[$(date)] Waiting for K3s to be Ready..."
 until kubectl get nodes | grep -q ' Ready'; do
   echo "[$(date)] K3s not ready yet, retrying in 5s..."
   sleep 5
 done
 
-# 4. Give standard user access to kubectl
+# 5. Provision ubuntu user kubeconfig with strict 0600 permissions (keeps 127.0.0.1 for outputs.tf)
 mkdir -p /home/ubuntu/.kube
 cp /etc/rancher/k3s/k3s.yaml /home/ubuntu/.kube/config
-sed -i 's/127.0.0.1/localhost/g' /home/ubuntu/.kube/config
 chown -R ubuntu:ubuntu /home/ubuntu/.kube
-export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
+chmod 700 /home/ubuntu/.kube
+chmod 600 /home/ubuntu/.kube/config
 
-# 5. Install Nginx Ingress Controller (baremetal — no cloud LB needed)
-# bumped from v1.10.1 (2024 vintage) to current stable v1.15.1
-echo "[$(date)] Installing Nginx Ingress Controller..."
-kubectl apply -f https://raw.githubusercontent.com/kubernetes/ingress-nginx/controller-v1.15.1/deploy/static/provider/baremetal/deploy.yaml
-
-# 6. Install Cert-Manager
-# bumped from v1.15.3 (2024 vintage) to current stable v1.21.1
-echo "[$(date)] Installing Cert-Manager..."
-kubectl apply -f https://github.com/cert-manager/cert-manager/releases/download/v1.21.1/cert-manager.yaml
-
-echo "[$(date)] Frontend node cloud-init complete!"
+echo "[$(date)] Control-plane node cloud-init complete!"
 EOF
     )
   }
 }
 
-# ─── BACKEND NODE (Worker / Agent) ─────────────────────────────────────────────
-# Specs: 2 OCPUs, 8GB RAM — OCI A1.Flex Always Free
-# NOTE: This node is on a private subnet — no inbound internet access.
-#       Outbound traffic routes via NAT Gateway.
-#       Total A1.Flex budget used: 3 OCPUs + 12GB RAM (Always Free limit: 4 OCPUs + 24GB)
+# ─── BACKEND NODE (Primary K3s Worker / Agent) ─────────────────────────────────
+# Default specs: 2 OCPUs, 12GB RAM — OCI A1.Flex Always Free
+# NOTE: Private subnet — no inbound internet access; outbound routes via NAT Gateway.
+#       Total A1.Flex budget used: 3 OCPUs + 16GB RAM (Always Free limit: 4 OCPUs + 24GB)
 resource "oci_core_instance" "linksnap_backend_node" {
   availability_domain = data.oci_identity_availability_domains.ads.availability_domains[0].name
   compartment_id      = var.compartment_ocid
@@ -111,14 +116,14 @@ resource "oci_core_instance" "linksnap_backend_node" {
   shape               = var.instance_shape
 
   shape_config {
-    ocpus         = 2
-    memory_in_gbs = 8
+    ocpus         = var.backend_ocpus
+    memory_in_gbs = var.backend_memory_in_gbs
   }
 
   create_vnic_details {
-    subnet_id                 = oci_core_subnet.private_subnet.id
-    display_name              = "backend-vnic"
-    assign_public_ip          = false
+    subnet_id        = oci_core_subnet.private_subnet.id
+    display_name     = "backend-vnic"
+    assign_public_ip = false
   }
 
   source_details {
@@ -135,23 +140,26 @@ set -euo pipefail
 exec >> /var/log/k3s-cloud-init.log 2>&1
 echo "[$(date)] Starting LinkSnap Backend Node cloud-init..."
 
-# 1. Install iptables-persistent for internal cluster comms
+# 1. Install iptables-persistent and allow internal cluster comms (Flannel VXLAN + Kubelet)
+export DEBIAN_FRONTEND=noninteractive
 apt-get update -y
-apt-get install -y iptables-persistent netfilter-persistent netcat-openbsd
+apt-get install -y iptables-persistent netfilter-persistent netcat-openbsd curl
 
-iptables -I INPUT 6 -m state --state NEW -p tcp --dport 10250 -j ACCEPT
+iptables -I INPUT 6 -s 10.0.0.0/16 -p udp --dport 8472 -j ACCEPT
+iptables -I INPUT 6 -s 10.0.0.0/16 -m state --state NEW -p tcp --dport 10250 -j ACCEPT
 netfilter-persistent save
 
-# 2. Wait for the K3s API server on the frontend node to be ready
+# 2. Wait for the K3s API server on the control-plane node to be ready
 echo "[$(date)] Waiting for K3s API server at ${oci_core_instance.linksnap_frontend_node.private_ip}:6443..."
 until nc -z ${oci_core_instance.linksnap_frontend_node.private_ip} 6443; do
   echo "[$(date)] API server not reachable yet, retrying in 10s..."
   sleep 10
 done
-echo "[$(date)] K3s API server is reachable. Joining cluster..."
+echo "[$(date)] K3s API server is reachable. Joining cluster (${var.k3s_version})..."
 
-# 3. Install K3s Agent and join the master node
+# 3. Install pinned K3s Agent matching server version and join cluster
 curl -sfL https://get.k3s.io | \
+  INSTALL_K3S_VERSION="${var.k3s_version}" \
   K3S_URL="https://${oci_core_instance.linksnap_frontend_node.private_ip}:6443" \
   K3S_TOKEN="${random_password.k3s_token.result}" \
   sh -
@@ -161,6 +169,6 @@ EOF
     )
   }
 
-  # Ensure frontend boots and is assigned an IP before backend tries to connect
+  # Ensure control-plane boots and is assigned a private IP before backend joins
   depends_on = [oci_core_instance.linksnap_frontend_node]
 }

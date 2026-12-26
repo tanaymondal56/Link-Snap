@@ -18,6 +18,7 @@ import { useNavigate, useSearchParams } from 'react-router';
 import confetti from 'canvas-confetti';
 import api from '../../api/axios';
 import BadgeTooltip from '../ui/BadgeTooltip';
+import { sanitizeHref } from '../../utils/urlHelper';
 
 const SubscriptionCard = ({ profile, onRefresh }) => {
   const navigate = useNavigate();
@@ -393,7 +394,12 @@ const SubscriptionCard = ({ profile, onRefresh }) => {
                       if (profile?.subscription?.gateway === 'razorpay') {
                         showToast.info('To manage or cancel your Razorpay subscription, please contact support.');
                       } else if (profile?.subscription?.customerPortalUrl) {
-                        window.location.href = profile.subscription.customerPortalUrl;
+                        const safePortalUrl = sanitizeHref(profile.subscription.customerPortalUrl);
+                        if (safePortalUrl !== '#' && /^https?:\/\//i.test(safePortalUrl)) {
+                          window.location.href = safePortalUrl;
+                        } else {
+                          showToast.error('Billing portal unavailable');
+                        }
                       } else {
                         showToast.error('Billing portal unavailable');
                       }

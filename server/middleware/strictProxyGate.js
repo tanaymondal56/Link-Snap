@@ -43,9 +43,9 @@
  * ═══════════════════════════════════════════════════════════════════════════════
  */
 
-import crypto from 'node:crypto';
 import ipaddr from 'ipaddr.js';
 import { isIPv4, isInternalClusterIP, isCloudflareEgressIP, formatPreferredIP } from '../utils/ipUtils.js';
+import { safeCompare } from '../utils/cryptoUtils.js';
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // HELPER FUNCTIONS
@@ -205,20 +205,20 @@ const getRealUserIP = (req) => {
     const hopIsTrusted = isTrustedProxyIP(connectingIP);
 
     if (hopIsTrusted) {
-        // Priority 1: Cloudflare Pseudo IPv4 (if dual-stack client has IPv4 mapping enabled)
-        const pseudoIPv4 = req.headers['cf-pseudo-ipv4'];
-        if (pseudoIPv4 && typeof pseudoIPv4 === 'string') {
-            const formatted = formatPreferredIP(pseudoIPv4.trim());
-            if (formatted && isIPv4(formatted) && !isCloudflareEgressIP(formatted) && !isInternalClusterIP(formatted)) {
-                return formatted;
-            }
-        }
-
-        // Priority 2: Direct Cloudflare connecting IP (authoritative, stamped by Cloudflare edge)
+        // Priority 1: Direct Cloudflare connecting IP (authoritative, stamped by Cloudflare edge — cannot be spoofed)
         const cfIp = req.headers['cf-connecting-ip'];
         if (cfIp && typeof cfIp === 'string') {
             const formatted = formatPreferredIP(cfIp.trim());
             if (formatted && !isCloudflareEgressIP(formatted) && !isInternalClusterIP(formatted)) {
+                return formatted;
+            }
+        }
+
+        // Priority 2: Cloudflare Pseudo IPv4 (fallback only when cf-connecting-ip is absent/egress)
+        const pseudoIPv4 = req.headers['cf-pseudo-ipv4'];
+        if (pseudoIPv4 && typeof pseudoIPv4 === 'string') {
+            const formatted = formatPreferredIP(pseudoIPv4.trim());
+            if (formatted && isIPv4(formatted) && !isCloudflareEgressIP(formatted) && !isInternalClusterIP(formatted)) {
                 return formatted;
             }
         }
@@ -398,7 +398,12 @@ export const strictProxyGate = (req, res, next) => {
     // - Load balancer health probes
     // - External monitoring services (UptimeRobot, etc.)
     // - Nginx upstream health checks
-    if ((path === CONFIG.healthCheckPath || path === '/healthz' || path === '/ready') && (req.method === 'GET' || req.method === 'HEAD')) {
+    // Allow /ready to pass through to Express readiness handler (which checks MongoDB connectivity)
+    if (path === '/ready' && (req.method === 'GET' || req.method === 'HEAD')) {
+        return next();
+    }
+
+    if ((path === CONFIG.healthCheckPath || path === '/healthz') && (req.method === 'GET' || req.method === 'HEAD')) {
         return res.status(200).json({
             status: 'ok',
             timestamp: new Date().toISOString(),
@@ -423,16 +428,7 @@ export const strictProxyGate = (req, res, next) => {
     const clientSecret = req.headers[CONFIG.secretHeader];
 
     // Use constant-time comparison to prevent timing oracle attacks (CWE-208)
-    const secretMatches = (() => {
-        if (!clientSecret || !CONFIG.secret || clientSecret.length !== CONFIG.secret.length) return false;
-        try {
-            const a = Buffer.from(clientSecret);
-            const b = Buffer.from(CONFIG.secret);
-            return crypto.timingSafeEqual(a, b);
-        } catch {
-            return false;
-        }
-    })();
+    const secretMatches = safeCompare(clientSecret, CONFIG.secret);
 
     if (!secretMatches) {
         // Log for security monitoring (avoid logging the secret itself!)

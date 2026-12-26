@@ -9,7 +9,9 @@ import BanHistory from '../models/BanHistory.js';
 import Appeal from '../models/Appeal.js';
 import Feedback from '../models/Feedback.js';
 import UsernameHistory from '../models/UsernameHistory.js';
-import { getCacheStats, clearCache, invalidateMultiple } from '../services/cacheService.js';
+import TrustedDevice from '../models/TrustedDevice.js';
+import { getCacheStats, clearCache, invalidateMultiple, invalidateSubscriptionCache } from '../services/cacheService.js';
+import { terminateAllUserSessions } from '../utils/sessionHelper.js';
 import sendEmail from '../utils/sendEmail.js';
 import { suspensionEmail, reactivationEmail, appealDecisionEmail, testEmail } from '../utils/emailTemplates.js';
 import { escapeRegex } from '../utils/regexUtils.js';
@@ -108,7 +110,7 @@ export const getSystemStats = async (req, res, next) => {
         const recentUsers = await User.find()
             .sort({ createdAt: -1 })
             .limit(5)
-            .select('-password -refreshTokens')
+            .select('-password -passwordHash -refreshTokens -otp -otpExpires -verificationToken -verificationTokenExpires -resetPasswordToken -resetPasswordExpires -resetPasswordOtp -resetPasswordOtpExpires')
             .lean();
 
         // Get cache stats
@@ -185,8 +187,23 @@ export const getAllUsers = async (req, res, next) => {
                 { $sort: search ? { searchScore: -1, createdAt: -1 } : { createdAt: -1 } },
                 { $skip: skip },
                 { $limit: limit },
-                // Exclude sensitive fields
-                { $project: { password: 0, refreshTokens: 0, searchScore: 0 } }
+                // Exclude all sensitive auth/token fields
+                {
+                    $project: {
+                        password: 0,
+                        passwordHash: 0,
+                        refreshTokens: 0,
+                        otp: 0,
+                        otpExpires: 0,
+                        verificationToken: 0,
+                        verificationTokenExpires: 0,
+                        resetPasswordToken: 0,
+                        resetPasswordExpires: 0,
+                        resetPasswordOtp: 0,
+                        resetPasswordOtpExpires: 0,
+                        searchScore: 0
+                    }
+                }
             ]),
             User.countDocuments(matchStage)
         ]);
@@ -254,7 +271,7 @@ const getAllUsersFallback = async (req, res, next) => {
         // Use proper DB sort with new index in parallel
         const [users, total] = await Promise.all([
             User.find(query)
-                .select('-password -refreshTokens')
+                .select('-password -passwordHash -refreshTokens -otp -otpExpires -verificationToken -verificationTokenExpires -resetPasswordToken -resetPasswordExpires -resetPasswordOtp -resetPasswordOtpExpires')
                 .sort({ createdAt: -1 })
                 .skip(skip)
                 .limit(limit)
@@ -279,6 +296,9 @@ const getAllUsersFallback = async (req, res, next) => {
 // @access  Admin
 export const updateUserStatus = async (req, res, next) => {
     try {
+        if (!mongoose.Types.ObjectId.isValid(req.params.userId)) {
+            return res.status(400).json({ message: 'Invalid user ID format' });
+        }
         const { reason, disableLinks, reenableLinks, duration } = req.body || {};
         let banReason = reason;
         const user = await User.findById(req.params.userId);
@@ -324,10 +344,27 @@ export const updateUserStatus = async (req, res, next) => {
                     }
                 }
             );
-            // Invalidate auth user cache, public bio cache, and tester authorization/mock_sub caches
+            // Revoke all active sessions and trusted biometric devices on ban
+            await Promise.all([
+                terminateAllUserSessions(user._id).catch(() => {}),
+                TrustedDevice.updateMany(
+                    { userId: user._id, isActive: true },
+                    {
+                        $set: {
+                            isActive: false,
+                            revokedAt: new Date(),
+                            revokedBy: req.user.role === 'master_admin' ? null : req.user._id,
+                        }
+                    }
+                ).catch(() => {}),
+                invalidateSubscriptionCache(user._id).catch(() => {}),
+            ]);
+
+            // Invalidate auth user cache, usage cache, public bio cache, and tester authorization/mock_sub caches
             const userEmail = user.email ? user.email.toLowerCase().trim() : null;
             await redisDel(
                 `ls:user:${user._id}`,
+                `ls:usage:${user._id}`,
                 `ls:bio:${user.username?.toLowerCase()}`,
                 ...(userEmail ? [`ls:tester:${userEmail}`, `ls:tester:mock_sub:${userEmail}`] : [])
             );
@@ -359,10 +396,27 @@ export const updateUserStatus = async (req, res, next) => {
             }
             
             await User.findByIdAndUpdate(user._id, updateOps);
-            // Invalidate auth user cache, public bio cache, and tester authorization/mock_sub caches
+            // Revoke all active sessions and trusted biometric devices on ban
+            await Promise.all([
+                terminateAllUserSessions(user._id).catch(() => {}),
+                TrustedDevice.updateMany(
+                    { userId: user._id, isActive: true },
+                    {
+                        $set: {
+                            isActive: false,
+                            revokedAt: new Date(),
+                            revokedBy: req.user.role === 'master_admin' ? null : req.user._id,
+                        }
+                    }
+                ).catch(() => {}),
+                invalidateSubscriptionCache(user._id).catch(() => {}),
+            ]);
+
+            // Invalidate auth user cache, usage cache, public bio cache, and tester authorization/mock_sub caches
             const userEmail = user.email ? user.email.toLowerCase().trim() : null;
             await redisDel(
                 `ls:user:${user._id}`,
+                `ls:usage:${user._id}`,
                 `ls:bio:${user.username?.toLowerCase()}`,
                 ...(userEmail ? [`ls:tester:${userEmail}`, `ls:tester:mock_sub:${userEmail}`] : [])
             );
@@ -445,6 +499,10 @@ export const updateUserRole = async (req, res, next) => {
              return res.status(400).json({ message: 'Invalid or missing role in request body' });
         }
 
+        if (!mongoose.Types.ObjectId.isValid(req.params.userId)) {
+            return res.status(400).json({ message: 'Invalid user ID format' });
+        }
+
         const user = await User.findById(req.params.userId);
 
         if (!user) {
@@ -494,6 +552,9 @@ export const updateUserRole = async (req, res, next) => {
 // @access  Admin
 export const deleteUser = async (req, res, next) => {
     try {
+        if (!mongoose.Types.ObjectId.isValid(req.params.userId)) {
+            return res.status(400).json({ message: 'Invalid user ID format' });
+        }
         const user = await User.findById(req.params.userId);
 
         if (!user) {
@@ -512,6 +573,7 @@ export const deleteUser = async (req, res, next) => {
                 await axios.delete(
                     `https://api.lemonsqueezy.com/v1/subscriptions/${user.subscription.subscriptionId}`,
                     {
+                        timeout: 10000,
                         headers: {
                             'Accept': 'application/vnd.api+json',
                             'Authorization': `Bearer ${process.env.LEMONSQUEEZY_API_KEY}`
@@ -545,17 +607,27 @@ export const deleteUser = async (req, res, next) => {
             await Analytics.deleteMany({ urlId: { $in: urlIdsBatch } });
         }
 
-        // Delete all URLs (efficient single query)
-        await Url.deleteMany({ createdBy: user._id });
-
-        // Delete the user and invalidate auth, bio, and tester caches
+        // Delete all URLs and revoke sessions, trusted devices, appeals & ban history
         const userEmail = user.email ? user.email.toLowerCase().trim() : null;
+        await Promise.all([
+            Url.deleteMany({ createdBy: user._id }),
+            terminateAllUserSessions(user._id).catch(() => {}),
+            TrustedDevice.deleteMany({ userId: user._id }).catch(() => {}),
+            Appeal.deleteMany({ userId: user._id }).catch(() => {}),
+            BanHistory.deleteMany({ userId: user._id }).catch(() => {}),
+        ]);
+
+        // Delete the user and purge all associated Redis caches
         await User.findByIdAndDelete(req.params.userId);
-        await redisDel(
-            `ls:user:${req.params.userId}`,
-            `ls:bio:${user.username?.toLowerCase()}`,
-            ...(userEmail ? [`ls:tester:${userEmail}`, `ls:tester:mock_sub:${userEmail}`] : [])
-        );
+        await Promise.all([
+            invalidateSubscriptionCache(req.params.userId).catch(() => {}),
+            redisDel(
+                `ls:user:${req.params.userId}`,
+                `ls:usage:${req.params.userId}`,
+                `ls:bio:${user.username?.toLowerCase()}`,
+                ...(userEmail ? [`ls:tester:${userEmail}`, `ls:tester:mock_sub:${userEmail}`] : [])
+            ),
+        ]);
 
         res.json({ message: 'User and associated data removed' });
     } catch (error) {
@@ -831,6 +903,9 @@ export const createUser = async (req, res, next) => {
 export const getUserBanHistory = async (req, res, next) => {
     try {
         const userId = req.params.userId;
+        if (!mongoose.Types.ObjectId.isValid(userId)) {
+            return res.status(400).json({ message: 'Invalid user ID format' });
+        }
 
         // Uses compound index { userId: 1, createdAt: -1 } for efficient sorting
         const history = await BanHistory.find({ userId })
@@ -850,6 +925,9 @@ export const getUserBanHistory = async (req, res, next) => {
 export const getUserAppeals = async (req, res, next) => {
     try {
         const userId = req.params.userId;
+        if (!mongoose.Types.ObjectId.isValid(userId)) {
+            return res.status(400).json({ message: 'Invalid user ID format' });
+        }
 
         // Uses compound index { userId: 1, createdAt: -1 } for efficient sorting
         const appeals = await Appeal.find({ userId })
@@ -913,6 +991,9 @@ export const respondToAppeal = async (req, res, next) => {
             return res.status(400).json({ message: 'Valid status (approved/rejected) is required' });
         }
 
+        if (!mongoose.Types.ObjectId.isValid(req.params.appealId)) {
+            return res.status(400).json({ message: 'Invalid appeal ID format' });
+        }
         const appeal = await Appeal.findById(req.params.appealId);
 
         if (!appeal) {
@@ -962,7 +1043,7 @@ export const respondToAppeal = async (req, res, next) => {
                         action: 'unban',
                         reason: `Appeal approved: ${adminResponse || 'No additional comments'}`,
                         linksAffected: true,
-                        performedBy: req.user.id,
+                        performedBy: req.user.role === 'master_admin' ? null : req.user.id,
                         ipAddress: getUserIP(req)
                     });
 
@@ -994,7 +1075,7 @@ export const respondToAppeal = async (req, res, next) => {
                         action: 'appeal_approved',
                         reason: `Appeal approved (Unban Pending): ${adminResponse || 'No additional comments'}`,
                         linksAffected: false,
-                        performedBy: req.user.id,
+                        performedBy: req.user.role === 'master_admin' ? null : req.user.id,
                         ipAddress: getUserIP(req)
                     });
                 }
@@ -1054,24 +1135,27 @@ export const exportFeedbackCSV = async (req, res, next) => {
         // CSV Header
         const headers = ['ID', 'Type', 'Status', 'Priority', 'Title', 'Message', 'Votes', 'User Email', 'Category', 'Created At'];
         
+        // Helper: neutralize CSV formula injection (CWE-1236) and properly quote every cell
+        const safeCsvCell = (val) => {
+            const raw = val == null ? '' : String(val);
+            const neutralized = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+            return `"${neutralized.replace(/"/g, '""')}"`;
+        };
+
         // Transform data to CSV rows
         const rows = feedback.map(item => {
             const userEmail = item.email || item.user?.email || 'Anonymous';
-            // Escape quotes in text fields to prevent CSV breakage
-            const safeTitle = `"${(item.title || '').replace(/"/g, '""')}"`;
-            const safeMessage = `"${(item.message || '').replace(/"/g, '""')}"`;
-            
             return [
-                item._id,
-                item.type,
-                item.status,
-                item.priority,
-                safeTitle,
-                safeMessage,
-                item.voteCount,
-                userEmail,
-                item.category,
-                new Date(item.createdAt).toISOString()
+                safeCsvCell(item._id),
+                safeCsvCell(item.type),
+                safeCsvCell(item.status),
+                safeCsvCell(item.priority),
+                safeCsvCell(item.title),
+                safeCsvCell(item.message),
+                safeCsvCell(item.voteCount),
+                safeCsvCell(userEmail),
+                safeCsvCell(item.category),
+                safeCsvCell(new Date(item.createdAt).toISOString())
             ].join(',');
         });
 
@@ -1100,9 +1184,9 @@ export const getAllFeedback = async (req, res, next) => {
         // Build filter (with input validation to prevent NoSQL injection)
         const filter = { isDeleted: false };
         
-        // Validate and sanitize filter inputs - only allow known string values
-        const allowedTypes = ['bug', 'feature', 'improvement', 'question', 'other'];
-        const allowedStatuses = ['pending', 'reviewing', 'planned', 'in_progress', 'completed', 'declined', 'active', 'resolved'];
+        // Validate and sanitize filter inputs - aligned with Feedback schema enums
+        const allowedTypes = ['feature_request', 'bug_report', 'improvement', 'question', 'other', 'bug', 'feature'];
+        const allowedStatuses = ['new', 'under_review', 'pending', 'reviewing', 'planned', 'in_progress', 'completed', 'declined', 'active', 'resolved'];
         const allowedPriorities = ['low', 'medium', 'high', 'critical'];
         
         const queryType = typeof req.query.type === 'string' ? req.query.type.toLowerCase().trim() : null;
@@ -1303,6 +1387,9 @@ export const deleteFeedback = async (req, res, next) => {
 export const getUsernameHistory = async (req, res, next) => {
     try {
         const { userId } = req.params;
+        if (!mongoose.Types.ObjectId.isValid(userId)) {
+            return res.status(400).json({ message: 'Invalid user ID format' });
+        }
 
         // Verify user exists
         const user = await User.findById(userId);

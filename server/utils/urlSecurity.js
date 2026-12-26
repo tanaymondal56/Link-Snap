@@ -2,12 +2,14 @@
  * URL Security Validator
  * Prevents SSRF attacks by blocking internal/private network URLs
  */
-import crypto from 'crypto';
+import crypto from 'node:crypto';
+import ipaddr from 'ipaddr.js';
 
-// Private IPv4 ranges (RFC 1918 + loopback + link-local)
+// Private/non-routable IPv4 ranges (RFC 1918 + loopback + link-local + CGNAT/Tailscale + multicast/reserved)
 const PRIVATE_IPV4_RANGES = [
     /^127\./,                          // Loopback (127.0.0.0/8)
     /^10\./,                           // Private Class A (10.0.0.0/8)
+    /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./, // CGNAT / Tailscale (100.64.0.0/10)
     /^172\.(1[6-9]|2[0-9]|3[0-1])\./,  // Private Class B (172.16.0.0/12)
     /^192\.168\./,                     // Private Class C (192.168.0.0/16)
     /^169\.254\./,                     // Link-local (169.254.0.0/16)
@@ -46,10 +48,18 @@ const isIPv6 = (hostname) => {
 };
 
 /**
- * Check if IPv4 is in private range
+ * Check if IPv4 is in a private/non-unicast range (using ipaddr.js + explicit CGNAT/Tailscale guard)
  */
 const isPrivateIPv4 = (ip) => {
-    return PRIVATE_IPV4_RANGES.some(regex => regex.test(ip));
+    if (PRIVATE_IPV4_RANGES.some(regex => regex.test(ip))) {
+        return true;
+    }
+    try {
+        const parsed = ipaddr.parse(ip);
+        return parsed.range() !== 'unicast';
+    } catch {
+        return true;
+    }
 };
 
 /**
@@ -102,8 +112,15 @@ export const validateUrlSecurity = (url) => {
             return { valid: false, error: 'URLs targeting internal service ports are not allowed' };
         }
 
-        // 8. Block suspicious patterns (DNS rebinding attempts)
-        if (hostname.endsWith('.internal') || hostname.endsWith('.local') || hostname.endsWith('.corp')) {
+        // 8. Block single-label internal hostnames (e.g. K8s services like 'redis', 'mongodb') and internal TLDs
+        if (
+            !hostname.includes('.') ||
+            hostname.endsWith('.internal') ||
+            hostname.endsWith('.local') ||
+            hostname.endsWith('.corp') ||
+            hostname.endsWith('.svc') ||
+            hostname.endsWith('.localhost')
+        ) {
             return { valid: false, error: 'Internal domain names are not allowed' };
         }
 
@@ -150,6 +167,6 @@ export const sanitizeAlias = (alias) => {
  * @returns {string} HMAC SHA256 token
  */
 export const getPreviewUnlockToken = (urlId, passwordHash) => {
-    const secret = process.env.JWT_SECRET || process.env.SESSION_SECRET || 'linksnap_preview_secret';
+    const secret = process.env.JWT_ACCESS_SECRET || process.env.SESSION_SECRET || 'linksnap_preview_secret';
     return crypto.createHmac('sha256', secret).update(`${urlId}:${passwordHash}`).digest('hex');
 };

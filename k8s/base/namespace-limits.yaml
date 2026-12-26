@@ -22,11 +22,11 @@ spec:
 # ResourceQuota: cap total namespace consumption to protect the OCI node
 # from HPA runaways or misconfigured deployments consuming all 24GB RAM.
 #
-# ── Capacity math (raised from requests.memory=1Gi) ─────────────────────
-# The old 1Gi quota was BELOW steady-state demand, so the HPA could never
-# scale beyond minReplicas — new pods sat Pending on quota:
-#   backend 6×256Mi = 1536Mi | redis 300Mi | cloudflared 2×128Mi = 256Mi
-#   + cronjob bursts (2×128Mi) ≈ 2348Mi peak requests → quota must exceed it.
+# ── Capacity math (aligned with HPA maxReplicas=4 + rolling surge) ──────
+# Peak requests: backend (4+1 surge)×384Mi = 1920Mi | redis 300Mi |
+#   cloudflared 2×128Mi = 256Mi | cronjob bursts (2×128Mi) = 256Mi → 2732Mi (<= 3Gi)
+# Peak limits:   backend 5×500m = 2500m | redis 250m | cloudflared 2×250m = 500m |
+#   cronjob bursts 2×200m = 400m → 3650m CPU (<= 4), 3884Mi RAM (<= 5Gi).
 apiVersion: v1
 kind: ResourceQuota
 metadata:

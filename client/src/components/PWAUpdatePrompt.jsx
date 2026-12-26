@@ -2,7 +2,12 @@ import { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { RefreshCw, Download, Sparkles, AlertCircle, FileText } from 'lucide-react';
 import { Link } from 'react-router';
-import { getStoredVersion, setStoredVersion, setShowChangelogAfterUpdate } from '../config/version';
+import {
+  getStoredVersion,
+  setStoredVersion,
+  setShowChangelogAfterUpdate,
+  compareVersions,
+} from '../config/version';
 import { useAppVersion } from '../hooks/useAppVersion';
 
 // Check if the app is running as an installed PWA (standalone mode or window-controls-overlay)
@@ -27,8 +32,8 @@ const PWAUpdatePrompt = () => {
   const appVersion = useAppVersion();
   const newVersion = appVersion;
 
-  // Check for version mismatch (most reliable method)
-  const hasVersionMismatch = currentVersion !== newVersion;
+  // Strictly require newVersion > currentVersion (semver) to prevent infinite downgrade loops offline
+  const hasVersionMismatch = compareVersions(newVersion, currentVersion) > 0;
 
   // Show prompt when there's genuinely something new —
   // either the API reports a newer version OR the SW flagged a waiting worker.
@@ -181,6 +186,7 @@ const PWAUpdatePrompt = () => {
             <Link
               to="/changelog"
               target="_blank"
+              rel="noopener noreferrer"
               className="flex items-center justify-center gap-1.5 text-white/50 hover:text-white/80 text-xs mb-5 transition-colors"
             >
               <FileText className="w-3.5 h-3.5" />

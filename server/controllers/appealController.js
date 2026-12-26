@@ -96,7 +96,7 @@ export const submitAppeal = async (req, res) => {
             });
         }
         logger.error('[Appeal] Submit appeal error:', error);
-        res.status(500).json({ message: error.message });
+        res.status(500).json({ message: 'Failed to submit appeal' });
     }
 };
 
@@ -112,9 +112,10 @@ export const checkAppealStatus = async (req, res) => {
             const token = authHeader.split(' ')[1];
             try {
                 const decoded = jwt.verify(token, process.env.JWT_ACCESS_SECRET, { algorithms: ['HS256'] }); // algorithm pinned (consistent with rest of codebase)
-                if (decoded.type === 'appeal') {
-                    userId = decoded.id;
+                if (decoded.type !== 'appeal') {
+                    return res.status(401).json({ message: 'Invalid token type' });
                 }
+                userId = decoded.id;
             } catch {
                 return res.status(401).json({ message: 'Session expired. Please sign in again to view appeal status.' });
             }
@@ -185,6 +186,7 @@ export const checkAppealStatus = async (req, res) => {
             banInfo
         });
     } catch (error) {
-        res.status(500).json({ message: error.message });
+        logger.error('[Appeal] Check appeal status error:', error);
+        res.status(500).json({ message: 'Failed to check appeal status' });
     }
 };

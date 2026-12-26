@@ -24,20 +24,28 @@ const AnalyticsPage = () => {
   const [error, setError] = useState(null);
 
   useEffect(() => {
+    const controller = new AbortController();
     const fetchAnalytics = async () => {
       try {
         setLoading(true);
+        setError(null);
         const userTz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
         const response = await api.get(`/analytics/${shortId}`, {
           params: { tz: userTz },
           headers: { 'x-timezone': userTz },
+          signal: controller.signal,
         });
         setData(response.data);
       } catch (err) {
+        if (err.name === 'CanceledError' || err.code === 'ERR_CANCELED' || controller.signal.aborted) {
+          return;
+        }
         console.error(err);
         setError(err.response?.data?.message || 'Failed to load analytics');
       } finally {
-        setLoading(false);
+        if (!controller.signal.aborted) {
+          setLoading(false);
+        }
       }
     };
     // Only fetch if user is authenticated AND auth check is complete
@@ -46,8 +54,10 @@ const AnalyticsPage = () => {
       fetchAnalytics();
     } else if (!shortId) {
       // No shortId provided - show empty state instead of loading
+      setError(null);
       setLoading(false);
     }
+    return () => controller.abort();
   }, [shortId, user, isAuthChecking]);
 
   // No link selected - show prompt to select a link
@@ -73,7 +83,7 @@ const AnalyticsPage = () => {
     );
   }
 
-  if (loading) {
+  if (loading || (!error && !data)) {
     return (
       <div className="flex items-center justify-center h-[calc(100vh-4rem)]">
         <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-500"></div>

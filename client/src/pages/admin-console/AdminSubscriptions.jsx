@@ -1298,7 +1298,7 @@ const AdminSubscriptions = () => {
             isOpen={!!selectedUser}
             onClose={() => setSelectedUser(null)}
             user={selectedUser}
-            onSave={() => {
+            onUpdate={() => {
               setSelectedUser(null);
               fetchSubscribers(subsPage);
               fetchStats();

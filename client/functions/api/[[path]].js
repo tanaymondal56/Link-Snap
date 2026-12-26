@@ -6,14 +6,47 @@
 // Architecture:
 //   Browser → CF Pages (yourdomain.com)
 //     → /api/* → this function
-//       → injects CF-Access-Client-Id + CF-Access-Client-Secret headers
+//       → strips spoofable client headers & injects CF Access Service Token + BFF secret
 //         → api.lksnp.qzz.io (protected by CF Access — only accepts Service Tokens)
 //           → Cloudflare Tunnel → K8s backend service
 //
 // Environment variables to set in CF Pages dashboard (Settings → Environment variables):
 //   CF_CLIENT_ID      = your CF Access Service Token Client ID
 //   CF_CLIENT_SECRET  = your CF Access Service Token Client Secret
+//   BFF_SECRET        = shared BFF secret matching K8s linksnap-secrets
 //   API_BASE_URL      = https://api.lksnp.qzz.io  (your tunnel-connected API origin)
+
+const HOP_BY_HOP_HEADERS = [
+  'host',
+  'connection',
+  'keep-alive',
+  'proxy-authenticate',
+  'proxy-authorization',
+  'te',
+  'trailer',
+  'transfer-encoding',
+  'upgrade',
+];
+
+const SPOOFABLE_INTERNAL_HEADERS = [
+  'cf-access-client-id',
+  'cf-access-client-secret',
+  'cf-access-jwt-assertion',
+  'x-linksnap-proxy-secret',
+  'x-internal-analytics-secret',
+  'x-linksnap-bff',
+  'x-linksnap-bff-secret',
+  'x-linksnap-client',
+];
+
+const JSON_ERROR_HEADERS = {
+  'Content-Type': 'application/json',
+  'Cache-Control': 'no-store',
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY',
+};
+
+const isNullBodyStatus = (status) => status === 204 || status === 205 || status === 304;
 
 export async function onRequest(context) {
   const { request, env } = context;
@@ -21,29 +54,26 @@ export async function onRequest(context) {
   // Validate required environment variables
   if (!env.CF_CLIENT_ID || !env.CF_CLIENT_SECRET) {
     console.error('[BFF] Missing CF_CLIENT_ID or CF_CLIENT_SECRET env vars');
-    return new Response(
-      JSON.stringify({ error: 'Proxy misconfiguration' }),
-      { status: 500, headers: { 'Content-Type': 'application/json' } }
-    );
+    return new Response(JSON.stringify({ error: 'Proxy misconfiguration' }), {
+      status: 500,
+      headers: JSON_ERROR_HEADERS,
+    });
   }
 
   const apiBase = env.API_BASE_URL || 'https://api.lksnp.qzz.io';
 
-  // Reconstruct the target URL: strip the /api prefix and forward to backend
+  // Preserve the /api pathname and query string when forwarding to backend
   const url = new URL(request.url);
   const targetUrl = `${apiBase}${url.pathname}${url.search}`;
 
-  // Clone headers and inject CF Access Service Token
+  // Clone headers, strip spoofable internal & hop-by-hop headers, then inject secrets
   const headers = new Headers(request.headers);
-  // Security: Strip any client-supplied internal secrets or CF-Access assertions
-  headers.delete('cf-access-client-id');
-  headers.delete('cf-access-client-secret');
-  headers.delete('cf-access-jwt-assertion');
-  headers.delete('x-linksnap-proxy-secret');
-  headers.delete('x-internal-analytics-secret');
-  headers.delete('x-linksnap-bff');
-  headers.delete('x-linksnap-bff-secret');
-  headers.delete('x-linksnap-client');
+  for (const h of SPOOFABLE_INTERNAL_HEADERS) {
+    headers.delete(h);
+  }
+  for (const h of HOP_BY_HOP_HEADERS) {
+    headers.delete(h);
+  }
 
   headers.set('CF-Access-Client-Id', env.CF_CLIENT_ID);
   headers.set('CF-Access-Client-Secret', env.CF_CLIENT_SECRET);
@@ -78,15 +108,13 @@ export async function onRequest(context) {
   headers.set('x-forwarded-host', url.host);
   headers.set('x-forwarded-proto', url.protocol.replace(':', ''));
 
-  // Remove hop-by-hop headers
-  headers.delete('host');
-
-  // Forward the request to the backend
+  // Forward the request to the backend; never follow redirects server-side so
+  // BFF/CF Access credentials can never be forwarded to an external redirect target.
   const upstreamRequest = new Request(targetUrl, {
     method: request.method,
     headers,
     body: request.method !== 'GET' && request.method !== 'HEAD' ? request.body : undefined,
-    redirect: 'follow',
+    redirect: 'manual',
   });
 
   // Explicit upstream timeout (30s)
@@ -96,7 +124,7 @@ export async function onRequest(context) {
   try {
     const response = await fetch(upstreamRequest, { signal: controller.signal });
 
-    // Strip lax/wildcard CORS headers, and enforce credentialless COEP
+    // Strip lax/wildcard CORS headers
     const responseHeaders = new Headers(response.headers);
     const incomingOrigin = request.headers.get('origin');
     const acao = responseHeaders.get('access-control-allow-origin');
@@ -116,7 +144,10 @@ export async function onRequest(context) {
       }
     }
 
-    const hasNoBody = response.status === 204 || response.status === 304;
+    const hasNoBody = isNullBodyStatus(response.status);
+    if (hasNoBody && response.body) {
+      context.waitUntil(response.body.cancel().catch(() => {}));
+    }
     return new Response(hasNoBody ? null : response.body, {
       status: response.status,
       statusText: response.statusText,
@@ -125,16 +156,16 @@ export async function onRequest(context) {
   } catch (err) {
     if (controller.signal.aborted) {
       console.error('[BFF] Upstream fetch timed out after 30s');
-      return new Response(
-        JSON.stringify({ error: 'Gateway timeout' }),
-        { status: 504, headers: { 'Content-Type': 'application/json' } }
-      );
+      return new Response(JSON.stringify({ error: 'Gateway timeout' }), {
+        status: 504,
+        headers: JSON_ERROR_HEADERS,
+      });
     }
     console.error('[BFF] Upstream fetch failed:', err.message);
-    return new Response(
-      JSON.stringify({ error: 'Backend unreachable' }),
-      { status: 502, headers: { 'Content-Type': 'application/json' } }
-    );
+    return new Response(JSON.stringify({ error: 'Backend unreachable' }), {
+      status: 502,
+      headers: JSON_ERROR_HEADERS,
+    });
   } finally {
     clearTimeout(timeoutId);
   }

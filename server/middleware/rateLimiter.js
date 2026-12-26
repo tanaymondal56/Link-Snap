@@ -53,82 +53,119 @@ const rateLimit = (options = {}) => {
  * For Upstash (HTTP REST): manually maps EVAL/EVALSHA/SCRIPT commands since the
  * Upstash SDK does not expose a generic .call() method.
  */
+const localFallbackSendCommand = (args) => {
+    const cmd = args[0]?.toLowerCase();
+    if (cmd === 'script') return 'local_mock_sha';
+    if (cmd === 'get') {
+        const val = localMemoryLimitStore.get(args[1]);
+        return val !== undefined ? String(val) : null;
+    }
+    if (cmd === 'pttl') {
+        const rem = localMemoryLimitStore.getRemainingTTL(args[1]);
+        return rem && rem > 0 ? rem : -2;
+    }
+    if (cmd === 'ttl') {
+        const rem = localMemoryLimitStore.getRemainingTTL(args[1]);
+        return rem && rem > 0 ? Math.ceil(rem / 1000) : -2;
+    }
+    if (cmd === 'decr') {
+        const key = args[1];
+        const current = localMemoryLimitStore.get(key);
+        if (typeof current === 'number' && current > 0) {
+            const nextVal = current - 1;
+            const rem = localMemoryLimitStore.getRemainingTTL(key);
+            localMemoryLimitStore.set(key, nextVal, { ttl: rem > 0 ? rem : 60000 });
+            return nextVal;
+        }
+        return 0;
+    }
+    if (cmd === 'evalsha' || cmd === 'eval') {
+        const numKeys = parseInt(args[2] || '1', 10);
+        const key = args[3] || 'default';
+        const windowMs = parseInt(args[3 + numKeys] || '60000', 10);
+        const current = (localMemoryLimitStore.get(key) || 0) + 1;
+        const remaining = localMemoryLimitStore.getRemainingTTL(key);
+        const effectiveTtl = (remaining && remaining > 0) ? remaining : (windowMs || 60000);
+        localMemoryLimitStore.set(key, current, { ttl: effectiveTtl });
+        return [current, effectiveTtl];
+    }
+    if (cmd === 'del') {
+        localMemoryLimitStore.delete(args[1]);
+        return 1;
+    }
+    return null;
+};
+
 const createRedisStore = (prefix) => {
     if (!isRedisConfigured()) return undefined;
 
     return new RedisStore({
         sendCommand: async (...args) => {
-            let redis = getRedisClient();
-            if (!redis) {
-                redis = await connectRedis();
-            }
-
-            // Resilient in-memory fail-closed fallback: when Redis is unavailable,
-            // enforce rate limits locally in-process instead of allowing unbounded requests.
-            if (!redis) {
-                const cmd = args[0]?.toLowerCase();
-                if (cmd === 'script') return 'local_mock_sha';
-                if (cmd === 'evalsha' || cmd === 'eval') {
-                    const numKeys = parseInt(args[2] || '1', 10);
-                    const key = args[3] || 'default';
-                    const windowMs = parseInt(args[3 + numKeys] || '60000', 10);
-                    const current = (localMemoryLimitStore.get(key) || 0) + 1;
-                    const remaining = localMemoryLimitStore.getRemainingTTL(key);
-                    const effectiveTtl = (remaining && remaining > 0) ? remaining : (windowMs || 60000);
-                    localMemoryLimitStore.set(key, current, { ttl: effectiveTtl });
-                    return [current, effectiveTtl];
+            try {
+                let redis = getRedisClient();
+                if (!redis) {
+                    redis = await connectRedis();
                 }
-                if (cmd === 'del') {
-                    localMemoryLimitStore.delete(args[1]);
-                    return 1;
+
+                // Resilient in-memory fail-closed fallback: when Redis is unavailable,
+                // enforce rate limits locally in-process instead of allowing unbounded requests.
+                if (!redis) {
+                    return localFallbackSendCommand(args);
                 }
-                return [1, 60000];
-            }
 
-            // ioredis TCP client: native .call() passthrough — most efficient path
-            if (getRedisDriver() === 'tcp' && typeof redis.call === 'function') {
-                return await redis.call(...args);
-            }
-
-            // Upstash HTTP client: map raw Redis protocol commands to SDK methods
-            const command = args[0].toLowerCase();
-            const cmdArgs = args.slice(1);
-
-            if (command === 'script') {
-                const subCommand = cmdArgs[0].toLowerCase();
-                if (subCommand === 'load') {
-                    return await redis.scriptLoad(cmdArgs[1]);
+                // ioredis TCP client: native .call() passthrough — most efficient path
+                if (getRedisDriver() === 'tcp' && typeof redis.call === 'function') {
+                    return await redis.call(...args);
                 }
-                if (subCommand === 'exists') {
-                    // Upstash scriptExists takes an array of SHAs
-                    return await redis.scriptExists([cmdArgs[1]]);
+
+                // Upstash HTTP client: map raw Redis protocol commands to SDK methods
+                const command = args[0].toLowerCase();
+                const cmdArgs = args.slice(1);
+
+                if (command === 'script') {
+                    const subCommand = cmdArgs[0].toLowerCase();
+                    if (subCommand === 'load') {
+                        return await redis.scriptLoad(cmdArgs[1]);
+                    }
+                    if (subCommand === 'exists') {
+                        // Upstash scriptExists takes an array of SHAs
+                        return await redis.scriptExists([cmdArgs[1]]);
+                    }
                 }
-            }
 
-            if (command === 'evalsha') {
-                const sha = cmdArgs[0];
-                const numKeys = parseInt(cmdArgs[1], 10);
-                const keys = cmdArgs.slice(2, 2 + numKeys);
-                const scriptArgs = cmdArgs.slice(2 + numKeys);
-                // Upstash evalsha: (sha, keys[], args[])
-                return await redis.evalsha(sha, keys, scriptArgs);
-            }
+                if (command === 'evalsha') {
+                    const sha = cmdArgs[0];
+                    const numKeys = parseInt(cmdArgs[1], 10);
+                    const keys = cmdArgs.slice(2, 2 + numKeys);
+                    const scriptArgs = cmdArgs.slice(2 + numKeys);
+                    // Upstash evalsha: (sha, keys[], args[])
+                    return await redis.evalsha(sha, keys, scriptArgs);
+                }
 
-            if (command === 'eval') {
-                const script = cmdArgs[0];
-                const numKeys = parseInt(cmdArgs[1], 10);
-                const keys = cmdArgs.slice(2, 2 + numKeys);
-                const scriptArgs = cmdArgs.slice(2 + numKeys);
-                // Upstash eval: (script, keys[], args[])
-                return await redis.eval(script, keys, scriptArgs);
-            }
+                if (command === 'eval') {
+                    const script = cmdArgs[0];
+                    const numKeys = parseInt(cmdArgs[1], 10);
+                    const keys = cmdArgs.slice(2, 2 + numKeys);
+                    const scriptArgs = cmdArgs.slice(2 + numKeys);
+                    // Upstash eval: (script, keys[], args[])
+                    return await redis.eval(script, keys, scriptArgs);
+                }
 
-            // Generic command passthrough via Upstash method name mapping
-            if (typeof redis[command] === 'function') {
-                return await redis[command](...cmdArgs);
-            }
+                // Generic command passthrough via Upstash method name mapping
+                if (typeof redis[command] === 'function') {
+                    return await redis[command](...cmdArgs);
+                }
 
-            throw new Error(`Unsupported raw command in rate limiter store: ${command}`);
+                throw new Error(`Unsupported raw command in rate limiter store: ${command}`);
+            } catch (err) {
+                // Re-throw NOSCRIPT so rate-limit-redis reloads its Lua script via SCRIPT LOAD
+                // after a Redis restart (or after recovering from an initial offline fallback).
+                if (err instanceof Error && /^NOSCRIPT(?:\s|$)/.test(err.message)) {
+                    throw err;
+                }
+                // Gracefully degrade to in-process bounded fallback on transient Redis errors
+                return localFallbackSendCommand(args);
+            }
         },
         prefix: `ls:rl:${prefix}:`,
     });

@@ -15,6 +15,9 @@ const DEVICE_KEY = '_lsa_' + btoa('dk').slice(0, 4);
 // Timeout for network requests (10 seconds)
 const AUTH_TIMEOUT = 10000;
 
+// Cached server-authoritative WebAuthn RP ID (populated from server options / GET /.d/devices)
+let cachedServerRpId = null;
+
 /**
  * Check if device has a valid trusted marker
  * Validates that the marker exists and is a valid non-empty string
@@ -362,6 +365,10 @@ export const registerDevice = async (deviceName = null) => {
       throw new Error('Invalid registration options received from server');
     }
 
+    if (options.rp?.id) {
+      cachedServerRpId = options.rp.id;
+    }
+
     // 2. Start WebAuthn registration
     const regResponse = await startRegistration({ optionsJSON: options });
     
@@ -442,8 +449,21 @@ export const registerDevice = async (deviceName = null) => {
  */
 export const getDevices = async () => {
   try {
-    const { data } = await api.get('/.d/devices');
-    return { success: true, devices: data };
+    const response = await api.get('/.d/devices');
+    const { data, headers } = response;
+    const devices = Array.isArray(data)
+      ? data
+      : Array.isArray(data?.devices)
+        ? data.devices
+        : [];
+    const serverRpId =
+      (!Array.isArray(data) && (data?.rpId || data?.rpID)) ||
+      headers?.['x-webauthn-rp-id'] ||
+      null;
+    if (serverRpId) {
+      cachedServerRpId = serverRpId;
+    }
+    return { success: true, devices, rpId: serverRpId || cachedServerRpId };
   } catch (error) {
     if (!error.response) {
       return { success: false, error: 'Cannot reach server. Please try again later.' };
@@ -501,7 +521,13 @@ export const revokeDevice = async (deviceId, credentialId = null) => {
         typeof window !== 'undefined' &&
         typeof window.PublicKeyCredential?.signalUnknownCredential === 'function'
       ) {
-        const rpId = window.location.hostname === 'localhost' ? 'localhost' : window.location.hostname.replace(/^beta\./, '');
+        const rpId =
+          response.data?.rpId ||
+          response.data?.rpID ||
+          cachedServerRpId ||
+          (window.location.hostname === 'localhost'
+            ? 'localhost'
+            : window.location.hostname.replace(/^beta\./, ''));
         await sendSignal({
           signalName: 'unknownCredential',
           rpID: rpId,

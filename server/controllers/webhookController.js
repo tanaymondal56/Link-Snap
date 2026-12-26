@@ -93,9 +93,6 @@ export const handleWebhook = async (req, res) => {
       return res.status(400).json({ error: 'Bad Request: Malformed payload' });
     }
     
-    // Fail-fast ACK — respond immediately so LemonSqueezy doesn't retry unnecessarily
-    res.status(200).json({ received: true });
-    
     const { meta } = req.body;
     const eventName = meta.event_name;
     const customData = meta.custom_data || {};
@@ -105,37 +102,37 @@ export const handleWebhook = async (req, res) => {
     const webhookId = (typeof rawWebhookId === 'string' && rawWebhookId.length <= 100) 
       ? String(rawWebhookId).trim() 
       : null;
-      
-    if (webhookId) {
-        try {
-            // BullMQ v6 removed Queue.client — check our own external IORedis client status instead
-            if (!isQueueReady()) {
-                throw new Error('BullMQ TCP client is not connected');
-            }
 
-            await webhookQueue.add('process_lemon_squeezy_webhook', {
-                webhookId,
-                eventName,
-                customData,
-                payload: req.body
-            }, { jobId: webhookId });
-            logger.info(`[Webhook] Enqueued ${eventName} with ID ${webhookId}`);
-        } catch (queueErr) {
-            logger.warn(`[Webhook] Queue unavailable (${queueErr.message}). Processing synchronously...`);
-            
-            // Artificial delay to prevent DB timing races for new user creation (simulating queue backoff)
-            await new Promise(r => setTimeout(r, 2000));
-            
-            await processWebhookJob({
-                webhookId,
-                eventName,
-                customData,
-                payload: req.body
-            });
-        }
-    } else {
-        logger.warn('[Webhook] Invalid or missing webhook ID - could not enqueue');
+    if (!webhookId) {
+      logger.warn('[Webhook] Invalid or missing webhook ID - rejecting malformed delivery');
+      return res.status(400).json({ error: 'Missing or invalid webhook event ID' });
     }
+
+    try {
+      // BullMQ v6 removed Queue.client — check our own external IORedis client status instead
+      if (!isQueueReady()) {
+        throw new Error('BullMQ TCP client is not connected');
+      }
+
+      await webhookQueue.add('process_lemon_squeezy_webhook', {
+        webhookId,
+        eventName,
+        customData,
+        payload: req.body
+      }, { jobId: webhookId });
+      logger.info(`[Webhook] Enqueued ${eventName} with ID ${webhookId}`);
+    } catch (queueErr) {
+      logger.warn(`[Webhook] Queue unavailable (${queueErr.message}). Processing synchronously...`);
+      await processWebhookJob({
+        webhookId,
+        eventName,
+        customData,
+        payload: req.body
+      });
+    }
+
+    // ACK 200 only after validation + durable enqueue (or synchronous processing) succeeds
+    return res.status(200).json({ received: true });
   } catch (error) {
     logger.error(`[Webhook Error] ${error.message}`);
     if (!res.headersSent) {

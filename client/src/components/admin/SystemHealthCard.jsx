@@ -165,9 +165,6 @@ const SystemHealthCard = () => {
         </div>
       </div>
 
-
-
-// ... (inside component)
       {/* Last checked time */}
       {lastChecked && (
         <div className="mt-3 pt-3 border-t border-gray-700/50">

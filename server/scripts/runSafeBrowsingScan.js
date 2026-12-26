@@ -1,3 +1,4 @@
+import '../config/env.js';
 import connectDB from '../config/db.js';
 import { connectRedis, disconnectRedis } from '../config/redis.js';
 import { scanPendingLinks, scanUncheckedLinks, scanStaleLinks } from '../services/safeBrowsingService.js';
@@ -7,7 +8,7 @@ import mongoose from 'mongoose';
 const run = async () => {
   logger.info('[CronJob] Running Safe Browsing Scans...');
   try {
-    await connectDB();
+    await connectDB(0, { maxPoolSize: 5, minPoolSize: 1 });
     await connectRedis();
     await scanPendingLinks();
     await scanUncheckedLinks();

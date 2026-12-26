@@ -6,10 +6,12 @@
 // Global toast handlers (set by ToastRegistrar component)
 let globalAddToast = null;
 let globalRemoveToast = null;
+let globalDismissAll = null;
 
-export const registerToastHandler = (addFn, removeFn) => {
+export const registerToastHandler = (addFn, removeFn, dismissAllFn) => {
   globalAddToast = addFn;
   globalRemoveToast = removeFn;
+  globalDismissAll = dismissAllFn;
 };
 
 // Deduplication map to track recent toasts
@@ -106,7 +108,7 @@ const showToast = {
   custom: (options) => globalAddToast?.(options),
   
   dismiss: (id) => globalRemoveToast?.(id),
-  dismissAll: () => globalRemoveToast?.('all'),
+  dismissAll: () => globalDismissAll?.(),
 };
 
 // Backward compatible exports

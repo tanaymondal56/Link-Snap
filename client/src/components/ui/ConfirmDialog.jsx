@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useCallback } from 'react';
+import { useEffect, useId, useRef, useState, useCallback } from 'react';
 import { AlertTriangle, Trash2, Ban, Shield, ShieldAlert, X, CheckCircle } from 'lucide-react';
 import { ConfirmContext } from '../../context/ConfirmContext';
 
@@ -66,6 +66,9 @@ export const ConfirmDialog = ({
   config = {},
 }) => {
   const dialogRef = useRef(null);
+  const closeTimerRef = useRef(null);
+  const closeListenerRef = useRef(null);
+  const titleId = useId();
 
   // Merge direct props with config (config takes precedence for provider usage)
   const finalVariant = config.variant || variant;
@@ -82,21 +85,41 @@ export const ConfirmDialog = ({
     const dlg = dialogRef.current;
     if (!dlg) return;
 
-    if (isOpen && !dlg.open) {
+    const cancelPendingClose = () => {
+      if (closeTimerRef.current) {
+        clearTimeout(closeTimerRef.current);
+        closeTimerRef.current = null;
+      }
+      if (closeListenerRef.current) {
+        dlg.removeEventListener('transitionend', closeListenerRef.current);
+        closeListenerRef.current = null;
+      }
+    };
+
+    if (isOpen) {
+      cancelPendingClose();
       dlg.classList.remove('closing');
-      dlg.showModal();
-    } else if (!isOpen && dlg.open) {
+      if (!dlg.open) {
+        dlg.showModal();
+      }
+    } else if (dlg.open) {
+      cancelPendingClose();
       // Play exit animation: add .closing (opacity/scale → 0), then close on
       // transitionend. Reduced-motion users get an instant 350 ms safety net.
       dlg.classList.add('closing');
       const finish = () => {
-        dlg.removeEventListener('transitionend', finish);
+        cancelPendingClose();
         dlg.classList.remove('closing');
         if (dlg.open) dlg.close();
       };
+      closeListenerRef.current = finish;
       dlg.addEventListener('transitionend', finish);
-      setTimeout(finish, 350);
+      closeTimerRef.current = setTimeout(finish, 350);
     }
+
+    return () => {
+      cancelPendingClose();
+    };
   }, [isOpen]);
 
   // Esc / native close → treat as "cancel"
@@ -117,7 +140,7 @@ export const ConfirmDialog = ({
         if (e.target === dialogRef.current) onClose?.();
       }}
       className="app-dialog m-auto w-[95%] max-w-md"
-      aria-labelledby="confirm-title"
+      aria-labelledby={titleId}
     >
       <div
         data-modal-content
@@ -145,7 +168,7 @@ export const ConfirmDialog = ({
           </div>
 
           {/* Title */}
-          <h3 id="confirm-title" className="text-xl font-bold text-white text-center mb-2">
+          <h3 id={titleId} className="text-xl font-bold text-white text-center mb-2">
             {finalTitle}
           </h3>
 
@@ -179,29 +202,38 @@ export const ConfirmDialog = ({
 export const ConfirmDialogProvider = ({ children }) => {
   const [isOpen, setIsOpen] = useState(false);
   const [config, setConfig] = useState({});
-  const [resolvePromise, setResolvePromise] = useState(null);
+  const resolvePromiseRef = useRef(null);
 
   const confirm = useCallback((options = {}) => {
+    // Cleanly settle any previously pending confirm promise so callers never hang
+    if (resolvePromiseRef.current) {
+      resolvePromiseRef.current(false);
+      resolvePromiseRef.current = null;
+    }
     return new Promise((resolve) => {
+      resolvePromiseRef.current = resolve;
       setConfig(options);
       setIsOpen(true);
-      setResolvePromise(() => resolve);
     });
   }, []);
 
   const handleClose = useCallback(() => {
     setIsOpen(false);
-    if (resolvePromise) {
-      resolvePromise(false);
+    const resolve = resolvePromiseRef.current;
+    resolvePromiseRef.current = null;
+    if (resolve) {
+      resolve(false);
     }
-  }, [resolvePromise]);
+  }, []);
 
   const handleConfirm = useCallback(() => {
     setIsOpen(false);
-    if (resolvePromise) {
-      resolvePromise(true);
+    const resolve = resolvePromiseRef.current;
+    resolvePromiseRef.current = null;
+    if (resolve) {
+      resolve(true);
     }
-  }, [resolvePromise]);
+  }, []);
 
   return (
     <ConfirmContext.Provider value={{ confirm }}>

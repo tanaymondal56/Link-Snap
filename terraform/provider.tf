@@ -1,34 +1,33 @@
 terraform {
-  # pin Terraform core version for reproducible plan/apply behaviour
+  # Pin Terraform core version for reproducible plan/apply behaviour
   required_version = "~> 1.9"
 
   required_providers {
     oci = {
       source  = "oracle/oci"
-      version = "~> 5.0"
+      version = "~> 10.0"
     }
     random = {
       source  = "hashicorp/random"
-      version = "~> 3.5"
+      version = "~> 3.6"
     }
   }
 
   # ── Remote state (RECOMMENDED — uncomment after creating the bucket) ──
   # Local state stores sensitive outputs (k3s_token, instance IPs) in plaintext
   # on disk with no locking. Migrate to an OCI Object Storage bucket via its
-  # S3-compatibility layer:
+  # S3-compatibility layer and supply credentials via AWS_ACCESS_KEY_ID /
+  # AWS_SECRET_ACCESS_KEY environment variables (never hardcode keys here):
   #
   # backend "s3" {
   #   bucket                      = "linksnap-terraform-state"
   #   key                         = "infra/terraform.tfstate"
   #   region                      = "ap-mumbai-1"
-  #   endpoint                    = "https://linksnap-terraform-state.compat.objectstorage.ap-mumbai-1.oraclecloud.com"
+  #   endpoints                   = { s3 = "https://<namespace>.compat.objectstorage.ap-mumbai-1.oraclecloud.com" }
   #   skip_credentials_validation = true
   #   skip_region_validation      = true
   #   skip_metadata_api_check     = true
-  #   force_path_style            = true
-  #   access_key                  = "<OCI customer secret key id>"
-  #   secret_key                  = "<OCI customer secret key>"
+  #   use_path_style              = true
   # }
 }
 

@@ -4,6 +4,7 @@ import User from '../models/User.js';
 import axios from 'axios';
 import logger from '../utils/logger.js';
 import { invalidateUserAnalyticsCache } from './analyticsController.js';
+import { invalidateSubscriptionCache } from '../services/cacheService.js';
 import { redisDel } from '../config/redis.js';
 
 /**
@@ -157,6 +158,7 @@ export const createCheckoutSession = async (req, res) => {
       }
 
       const response = await axios.post('https://api.lemonsqueezy.com/v1/checkouts', payload, {
+          timeout: 10000,
           headers: {
               'Accept': 'application/vnd.api+json',
               'Content-Type': 'application/vnd.api+json',
@@ -208,6 +210,7 @@ export const syncSubscription = async (req, res) => {
       const response = await axios.get(
         `https://api.lemonsqueezy.com/v1/subscriptions/${subscriptionId}`,
         {
+          timeout: 10000,
           headers: {
             'Accept': 'application/vnd.api+json',
             'Authorization': `Bearer ${process.env.LEMONSQUEEZY_API_KEY}`
@@ -238,9 +241,11 @@ export const syncSubscription = async (req, res) => {
       // Refresh portal URL if needed (URLs expire after 24h)
       let portalUrl = lsData.urls?.customer_portal;
       
+      const periodStart = lsData.created_at ? new Date(lsData.created_at) : new Date();
+      const rawPeriodEnd = lsData.renews_at || lsData.ends_at;
       const currentPeriodEnd = cycle === 'one_time'
-          ? new Date(new Date(lsData.created_at).setFullYear(new Date(lsData.created_at).getFullYear() + 100))
-          : new Date(lsData.renews_at || lsData.ends_at);
+          ? new Date(new Date(periodStart).setMonth(periodStart.getMonth() + 1))
+          : (rawPeriodEnd ? new Date(rawPeriodEnd) : new Date(new Date(periodStart).setMonth(periodStart.getMonth() + (cycle === 'yearly' ? 12 : 1))));
 
       // Update user
       await User.findByIdAndUpdate(user._id, {
@@ -248,18 +253,21 @@ export const syncSubscription = async (req, res) => {
           'subscription.status': lsData.status,
           'subscription.tier': tier,
           'subscription.billingCycle': cycle,
-          'subscription.currentPeriodStart': new Date(lsData.created_at),
+          'subscription.currentPeriodStart': periodStart,
           'subscription.currentPeriodEnd': currentPeriodEnd,
           'subscription.customerPortalUrl': portalUrl,
           'subscription.updatePaymentUrl': lsData.urls?.update_payment_method
         }
       });
       
-      // Invalidate analytics and user cache if tier changed
+      // Invalidate analytics, user, usage, and subscription caches
       if (user.subscription?.tier !== tier) {
           await invalidateUserAnalyticsCache(user._id);
-          await redisDel(`ls:user:${user._id}`);
       }
+      await Promise.all([
+        invalidateSubscriptionCache(user._id).catch(() => {}),
+        redisDel(`ls:user:${user._id}`, `ls:usage:${user._id}`).catch(() => {}),
+      ]);
       
       logger.info(`[Sync] User ${user.snapId} synced their subscription`);
       

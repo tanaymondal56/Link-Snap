@@ -22,34 +22,84 @@ import { redisGet, redisSet, redisDel, redisIncr, redisGetDel, getRedisClient } 
 const rpName = process.env.WEBAUTHN_RP_NAME || 'Link Snap Admin';
 const rpID = process.env.WEBAUTHN_RP_ID || (process.env.NODE_ENV === 'production' ? 'lksnp.qzz.io' : 'localhost');
 
+const isProd = process.env.NODE_ENV === 'production';
+
 const ALLOWED_ORIGINS = Array.from(new Set([
   'https://lksnp.qzz.io',
   'https://beta.lksnp.qzz.io',
-  'http://localhost:3000',
+  ...(!isProd ? ['http://localhost:3000', 'http://localhost:5173'] : []),
   ...(process.env.WEBAUTHN_ORIGIN ? [process.env.WEBAUTHN_ORIGIN] : []),
 ]));
 
 const ALLOWED_RP_IDS = Array.from(new Set([
   'lksnp.qzz.io',
   'beta.lksnp.qzz.io',
-  'localhost',
+  ...(!isProd ? ['localhost'] : []),
   ...(process.env.WEBAUTHN_RP_ID ? [process.env.WEBAUTHN_RP_ID] : []),
 ]));
 
-// Helper: Resolve effective RP ID dynamically from request origin/host
+const extractExactHostname = (val) => {
+  if (!val || typeof val !== 'string') return '';
+  const first = val.split(',')[0].trim();
+  if (!first) return '';
+  try {
+    if (first.startsWith('http://') || first.startsWith('https://')) {
+      return new URL(first).hostname.toLowerCase();
+    }
+    return first.split(':')[0].toLowerCase();
+  } catch {
+    return '';
+  }
+};
+
+// Helper: Resolve effective RP ID using exact hostname matching (prevents substring spoofing)
 const getEffectiveRPID = (req) => {
-  const origin = req.get('origin') || req.get('referer') || '';
-  const host = req.get('host') || '';
-  if (origin.includes('beta.lksnp.qzz.io') || host.includes('beta.lksnp.qzz.io')) {
-    return 'beta.lksnp.qzz.io';
-  }
-  if (origin.includes('lksnp.qzz.io') || host.includes('lksnp.qzz.io')) {
-    return 'lksnp.qzz.io';
-  }
-  if (origin.includes('localhost') || host.includes('localhost') || host.includes('127.0.0.1')) {
-    return 'localhost';
+  const candidates = [
+    extractExactHostname(req.get('origin')),
+    extractExactHostname(req.get('referer')),
+    extractExactHostname(req.get('x-forwarded-host')),
+    extractExactHostname(req.get('host')),
+  ].filter(Boolean);
+
+  for (const host of candidates) {
+    if (host === 'beta.lksnp.qzz.io' || host === 'api-beta.lksnp.qzz.io') {
+      return 'beta.lksnp.qzz.io';
+    }
+    if (host === 'lksnp.qzz.io' || host === 'api.lksnp.qzz.io') {
+      return 'lksnp.qzz.io';
+    }
+    if (!isProd && (host === 'localhost' || host === '127.0.0.1')) {
+      return 'localhost';
+    }
+    if (ALLOWED_RP_IDS.includes(host)) {
+      return host;
+    }
   }
   return rpID;
+};
+
+// Helper: Resolve exact expected origin(s) scoped strictly to the effective RP ID
+const getEffectiveExpectedOrigin = (req, effectiveRpId) => {
+  const reqOrigin = req.get('origin');
+  if (reqOrigin && ALLOWED_ORIGINS.includes(reqOrigin)) {
+    try {
+      const originHost = new URL(reqOrigin).hostname.toLowerCase();
+      if (originHost === effectiveRpId || originHost.endsWith(`.${effectiveRpId}`)) {
+        return reqOrigin;
+      }
+    } catch {
+      // fall through
+    }
+  }
+  const scoped = ALLOWED_ORIGINS.filter((origin) => {
+    try {
+      const originHost = new URL(origin).hostname.toLowerCase();
+      return originHost === effectiveRpId || originHost.endsWith(`.${effectiveRpId}`);
+    } catch {
+      return false;
+    }
+  });
+  return scoped.length === 1 ? scoped[0] : (scoped.length > 1 ? scoped : ALLOWED_ORIGINS);
 };
 
 // In-memory LRU cache fallback (max items + TTL prevents OOM/DoS without nuclear clear)
@@ -246,7 +296,7 @@ export const getRegistrationOptions = async (req, res) => {
     res.json(options);
   } catch (error) {
     logger.error('[Device Auth] Registration options error:', error);
-    res.status(500).json({ message: 'Internal error', error: error.message, stack: process.env.NODE_ENV === 'development' ? error.stack : undefined });
+    res.status(500).json({ message: 'Internal error' });
   }
 };
 
@@ -305,11 +355,14 @@ export const verifyRegistration = async (req, res) => {
       return res.status(400).json({ message: 'Challenge expired' });
     }
  
+    const effectiveRpId = getEffectiveRPID(req);
+    const expectedOrigin = getEffectiveExpectedOrigin(req, effectiveRpId);
+
     const verification = await verifyRegistrationResponse({
       response,
       expectedChallenge: stored.challenge,
-      expectedOrigin: ALLOWED_ORIGINS,
-      expectedRPID: ALLOWED_RP_IDS,
+      expectedOrigin,
+      expectedRPID: effectiveRpId,
       requireUserVerification: true,
     });
  
@@ -368,7 +421,7 @@ export const verifyRegistration = async (req, res) => {
       credentialBackedUp: Boolean(regInfo.credentialBackedUp),
       aaguid: regInfo.aaguid || null,
       transports: resolvedTransports,
-      rpId: getEffectiveRPID(req),
+      rpId: effectiveRpId,
       deviceName: typeof deviceName === 'string' ? String(deviceName).slice(0, 50).trim() || 'Unknown Device' : 'Unknown Device',
       deviceModel: deviceFingerprint.model,
       deviceOS: deviceFingerprint.os,
@@ -540,12 +593,15 @@ export const verifyAuthentication = async (req, res) => {
     const isMultiDevice = device.credentialDeviceType === 'multiDevice';
     const effectiveCounter = isMultiDevice ? 0 : device.counter;
 
+    const effectiveRpId = getEffectiveRPID(req);
+    const expectedOrigin = getEffectiveExpectedOrigin(req, effectiveRpId);
+
     const verification = await verifyAuthenticationResponse({
       response,
       expectedChallenge: stored.challenge,
-      expectedOrigin: ALLOWED_ORIGINS,
-      expectedRPID: ALLOWED_RP_IDS,
-      expectedTopOrigin: ALLOWED_ORIGINS,
+      expectedOrigin,
+      expectedRPID: effectiveRpId,
+      expectedTopOrigin: expectedOrigin,
       credential: {
         id: toBase64Url(device.credentialId),
         publicKey: publicKeyUint8,
@@ -864,12 +920,15 @@ export const verifyPasskey = async (req, res) => {
     const isMultiDevice = device.credentialDeviceType === 'multiDevice';
     const effectiveCounter = isMultiDevice ? 0 : device.counter;
 
+    const effectiveRpId = getEffectiveRPID(req);
+    const expectedOrigin = getEffectiveExpectedOrigin(req, effectiveRpId);
+
     const verification = await verifyAuthenticationResponse({
       response,
       expectedChallenge: stored.challenge,
-      expectedOrigin: ALLOWED_ORIGINS,
-      expectedRPID: ALLOWED_RP_IDS,
-      expectedTopOrigin: ALLOWED_ORIGINS,
+      expectedOrigin,
+      expectedRPID: effectiveRpId,
+      expectedTopOrigin: expectedOrigin,
       credential: {
         id: toBase64Url(device.credentialId),
         publicKey: publicKeyUint8,
@@ -960,10 +1019,12 @@ export const getDevices = async (req, res) => {
     // Sort in memory instead (list is small, usually < 10)
     devices.sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt));
 
-    res.json(devices);
+    const effectiveRpId = getEffectiveRPID(req);
+    res.setHeader('X-WebAuthn-RP-ID', effectiveRpId);
+    res.json({ devices, rpId: effectiveRpId });
   } catch (error) {
     logger.error('[Device Auth] Get devices error:', error);
-    res.status(500).json({ message: 'Internal error', error: error.message, stack: process.env.NODE_ENV === 'development' ? error.stack : undefined });
+    res.status(500).json({ message: 'Internal error' });
   }
 };
 
@@ -1017,7 +1078,12 @@ export const revokeDevice = async (req, res) => {
     await TrustedDevice.revokeDevice(deviceId, userId);
 
     logAccessAttempt('DEVICE_REVOKE', true, { userId, deviceId, deviceName: device.deviceName });
-    res.json({ success: true, message: 'Device revoked', credentialId: credIdBase64 });
+    res.json({
+      success: true,
+      message: 'Device revoked',
+      credentialId: credIdBase64,
+      rpId: device.rpId || getEffectiveRPID(req),
+    });
   } catch (error) {
     logger.error('[Device Auth] Revoke device error:', error);
     res.status(500).json({ message: 'Internal error' });

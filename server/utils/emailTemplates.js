@@ -450,7 +450,7 @@ export const suspensionEmail = (user, reason, bannedUntil) => {
       Hi ${firstName}, your Link Snap account has been suspended ${untilText}.
     </p>
     
-    ${reason ? statusBox('danger', '📋', 'Reason for suspension', escapeHtml(reason)) : ''}
+    ${reason ? statusBox('danger', '📋', 'Reason for suspension', reason) : ''}
     
     ${divider()}
     
@@ -870,7 +870,7 @@ export const emailChangedEmail = (user, newEmail) => {
       The email address on your Link Snap account was changed on <strong>${timestamp}</strong>.
     </p>
     
-    ${statusBox('info', '📧', 'New Email Address', escapeHtml(newEmail))}
+    ${statusBox('info', '📧', 'New Email Address', newEmail)}
     
     ${divider()}
     

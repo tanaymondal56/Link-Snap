@@ -133,6 +133,8 @@ const UserDetailsModal = ({ isOpen, onClose, user }) => {
 
   if (!isOpen || !user) return null;
 
+  const isUserBanned = Boolean(user.banned || user.isActive === false);
+
   return createPortal(
     <div
       data-modal-content
@@ -156,7 +158,14 @@ const UserDetailsModal = ({ isOpen, onClose, user }) => {
                 {user.username ? (
                   <>
                     @{user.username}
-                    <IdBadge id={user._id} />
+                    {user.eliteId && user.idTier && (
+                      <IdBadge
+                        eliteId={user.eliteId}
+                        idTier={user.idTier}
+                        size="sm"
+                        showTooltip={false}
+                      />
+                    )}
                   </>
                 ) : (
                   user.email
@@ -174,7 +183,7 @@ const UserDetailsModal = ({ isOpen, onClose, user }) => {
                 >
                   {user.role}
                 </span>
-                {user.isBanned && (
+                {isUserBanned && (
                   <span className="px-2 py-0.5 rounded-full text-xs font-medium bg-red-500/10 text-red-400 border border-red-500/20 flex items-center gap-1">
                     <ShieldAlert size={10} /> Banned
                   </span>
@@ -308,10 +317,10 @@ const UserDetailsModal = ({ isOpen, onClose, user }) => {
                       <div className="bg-black/20 p-3 rounded-lg">
                         <p className="text-xs text-gray-400 mb-1">Ban Status</p>
                         <p
-                          className={`font-medium ${user.isBanned ? 'text-red-400' : 'text-green-400'} flex items-center gap-1.5`}
+                          className={`font-medium ${isUserBanned ? 'text-red-400' : 'text-green-400'} flex items-center gap-1.5`}
                         >
-                          {user.isBanned ? <Ban size={14} /> : <CheckCircle size={14} />}
-                          {user.isBanned ? 'Banned' : 'Active'}
+                          {isUserBanned ? <Ban size={14} /> : <CheckCircle size={14} />}
+                          {isUserBanned ? 'Banned' : 'Active'}
                         </p>
                       </div>
                     </div>

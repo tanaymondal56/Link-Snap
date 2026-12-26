@@ -6,6 +6,8 @@ metadata:
     app: redis-local
 spec:
   replicas: 1
+  strategy:
+    type: Recreate # Prevents split-brain dual-Redis pods during image/config updates
   selector:
     matchLabels:
       app: redis-local
@@ -18,6 +20,7 @@ spec:
       securityContext:
         fsGroup: 999
         runAsUser: 999
+        runAsGroup: 999
         runAsNonRoot: true
         seccompProfile:
           type: RuntimeDefault
@@ -31,10 +34,43 @@ spec:
                     operator: In
                     values:
                       - arm64
+      initContainers:
+        # Render requirepass into a memory-backed config file so the Redis password
+        # is never exposed in /proc/1/cmdline process arguments.
+        - name: redis-config-init
+          image: redis:8.8-alpine
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          command:
+            - /bin/sh
+            - -ec
+            - |
+              umask 077
+              printf 'requirepass "%s"\n' "$(printf '%s' "$REDIS_PASSWORD" | sed 's/\\/\\\\/g; s/"/\\"/g')" > /etc/redis-runtime/redis.conf
+          env:
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: linksnap-secrets
+                  key: REDIS_PASSWORD
+          resources:
+            requests:
+              cpu: "10m"
+              memory: "32Mi"
+            limits:
+              cpu: "50m"
+              memory: "64Mi"
+          volumeMounts:
+            - name: redis-config
+              mountPath: /etc/redis-runtime
       containers:
         - name: redis
-          image: redis:8-alpine
-          imagePullPolicy: Always
+          image: redis:8.8-alpine
+          imagePullPolicy: IfNotPresent
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -42,8 +78,7 @@ spec:
               drop: ["ALL"]
           command:
             - redis-server
-            - "--requirepass"
-            - "$(REDIS_PASSWORD)"
+            - /etc/redis-runtime/redis.conf
             - "--maxmemory"
             - "200mb"
             # NOTE: noeviction (NOT allkeys-lru) is intentional. The backend
@@ -64,11 +99,6 @@ spec:
             failureThreshold: 3
             timeoutSeconds: 5
           env:
-            - name: REDIS_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: linksnap-secrets
-                  key: REDIS_PASSWORD
             - name: REDISCLI_AUTH
               valueFrom:
                 secretKeyRef:
@@ -89,16 +119,23 @@ spec:
               cpu: "100m"
               memory: "300Mi"
             limits:
-              cpu: "100m"
+              cpu: "250m"
               memory: "300Mi"
           volumeMounts:
             - name: redis-data
               mountPath: /data
+            - name: redis-config
+              mountPath: /etc/redis-runtime
+              readOnly: true
             - name: tmp
               mountPath: /tmp
       volumes:
         - name: redis-data
           emptyDir: {}
+        - name: redis-config
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
         - name: tmp
           emptyDir: {}
 ---

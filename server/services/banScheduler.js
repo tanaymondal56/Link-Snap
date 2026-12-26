@@ -1,10 +1,11 @@
+import crypto from 'node:crypto';
 import User from '../models/User.js';
 import BanHistory from '../models/BanHistory.js';
 import { getSettings } from '../utils/getSettings.js';
-import { getRedisClient, redisDel } from '../config/redis.js';
+import { getRedisClient, redisAcquireLock, redisReleaseLock, redisDel, redisIncr } from '../config/redis.js';
 import Url from '../models/Url.js';
 import Changelog from '../models/Changelog.js';
-import { invalidateMultiple } from '../services/cacheService.js';
+import { invalidateMultiple, invalidateUserCaches } from '../services/cacheService.js';
 import logger from '../utils/logger.js';
 import sendEmail from '../utils/sendEmail.js';
 import { reactivationEmail } from '../utils/emailTemplates.js';
@@ -18,7 +19,7 @@ const processScheduledChangelogs = async () => {
         const scheduled = await Changelog.find({
             isPublished: false,
             scheduledFor: { $lte: now, $ne: null }
-        });
+        }).select('_id version').lean();
 
         if (scheduled.length === 0) return;
 
@@ -26,16 +27,29 @@ const processScheduledChangelogs = async () => {
 
         for (const changelog of scheduled) {
             try {
-                changelog.isPublished = true;
-                changelog.scheduledFor = null;
-                changelog.history.push({
-                    action: 'published',
-                    timestamp: new Date(),
-                    changes: 'Scheduled publish'
-                });
-                await changelog.save();
-                
-                logger.info(`Auto-published changelog: ${changelog.version}`);
+                // Atomic update avoids select:false crash on `history` and prevents duplicate publishes across pods
+                const updated = await Changelog.findOneAndUpdate(
+                    { _id: changelog._id, isPublished: false },
+                    {
+                        $set: { isPublished: true, scheduledFor: null },
+                        $push: {
+                            history: {
+                                action: 'published',
+                                timestamp: new Date(),
+                                changes: 'Scheduled publish'
+                            }
+                        }
+                    },
+                    { returnDocument: 'after' }
+                );
+
+                if (updated) {
+                    await Promise.all([
+                        redisDel('ls:changelog:version').catch(() => {}),
+                        redisIncr('ls:changelog:list_ver', 86400).catch(() => {}),
+                    ]);
+                    logger.info(`Auto-published changelog: ${changelog.version}`);
+                }
             } catch (error) {
                 logger.error(`Failed to publish scheduled changelog ${changelog.version}: ${error.message}`);
             }
@@ -110,18 +124,16 @@ const processSingleUnban = async (user) => {
                 $unset: { bannedAt: 1, bannedReason: 1, bannedUntil: 1, bannedBy: 1 }
             }
         );
-        // Invalidate auth, bio, and tester caches
-        const userEmail = user.email ? user.email.toLowerCase().trim() : null;
-        await redisDel(
-            `ls:user:${user._id}`,
-            `ls:bio:${user.username?.toLowerCase()}`,
-            ...(userEmail ? [`ls:tester:${userEmail}`, `ls:tester:mock_sub:${userEmail}`] : [])
-        );
+        // Invalidate auth, subscription, bio, usage, and tester caches
+        await invalidateUserCaches(user._id, {
+            username: user.username,
+            email: user.email,
+        });
 
         // Log in ban history
         await BanHistory.create({
             userId: user._id,
-            userInternalId: user.internalId,
+            userInternalId: user.snapId || user.eliteId || user.internalId,
             action: 'temp_ban_expired',
             reason: 'Temporary ban period expired - automatically unbanned',
             linksAffected: true,
@@ -152,8 +164,8 @@ const processSingleUnban = async (user) => {
             await invalidateMultiple(batchIds);
         }
 
-        // Send reactivation email
-        sendBanExpiredEmail(user);
+        // Send reactivation email (awaited so K8s CronJob doesn't exit mid-send)
+        await sendBanExpiredEmail(user);
 
         logger.info(`Auto-unbanned user ${user.email} after temporary ban expired`);
     } catch (error) {
@@ -161,25 +173,33 @@ const processSingleUnban = async (user) => {
     }
 };
 
-// Wrapped execution with Redis locks to prevent multi-pod races
-const runExpiredBansWithLock = async () => {
+// Wrapped execution with cross-driver Redis locks to prevent multi-pod races
+const runWithSchedulerLock = async (lockKey, ttlSeconds, label, fn) => {
     const redis = getRedisClient();
-    if (redis) {
-        // Lock for 50 seconds (since it runs every 60 seconds)
-        const acquired = await redis.set('ls:lock:ban:expired', '1', { nx: true, ex: 50 });
-        if (!acquired) return;
+    let lockToken = null;
+    try {
+        if (redis) {
+            lockToken = crypto.randomUUID();
+            const acquired = await redisAcquireLock(lockKey, lockToken, ttlSeconds);
+            if (!acquired) return;
+        }
+        await fn();
+    } catch (error) {
+        logger.error(`[BanScheduler] ${label} failed: ${error.message}`);
+        if (lockToken) {
+            await redisReleaseLock(lockKey, lockToken);
+        }
     }
-    await processExpiredBans();
+};
+
+const runExpiredBansWithLock = async () => {
+    // Lock for 50 seconds (since it runs every 60 seconds)
+    await runWithSchedulerLock('ls:lock:ban:expired', 50, 'Expired bans sweep', processExpiredBans);
 };
 
 const runScheduledChangelogsWithLock = async () => {
-    const redis = getRedisClient();
-    if (redis) {
-        // Lock for 50 seconds
-        const acquired = await redis.set('ls:lock:changelog:scheduled', '1', { nx: true, ex: 50 });
-        if (!acquired) return;
-    }
-    await processScheduledChangelogs();
+    // Lock for 50 seconds
+    await runWithSchedulerLock('ls:lock:changelog:scheduled', 50, 'Scheduled changelogs sweep', processScheduledChangelogs);
 };
 
 // Start the scheduler (runs every minute)
@@ -190,9 +210,9 @@ const startBanScheduler = () => {
 
     logger.info('Starting temporary ban scheduler');
 
-    // Run immediately on start (safe with locks)
-    runExpiredBansWithLock();
-    runScheduledChangelogsWithLock();
+    // Run immediately on start (safe with locks & guarded against unhandled rejections)
+    runExpiredBansWithLock().catch((err) => logger.error(`[BanScheduler] Startup expired bans error: ${err.message}`));
+    runScheduledChangelogsWithLock().catch((err) => logger.error(`[BanScheduler] Startup changelogs error: ${err.message}`));
 
     // Flag to prevent overlapping runs if processing takes > 1 minute
     let isSchedulerRunning = false;

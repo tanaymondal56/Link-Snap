@@ -168,6 +168,17 @@ const EasterEggs = () => {
       return;
     }
 
+    // Ignore typing inside form inputs, textareas, selects, or contentEditable regions
+    const target = e.target;
+    if (
+      target &&
+      (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) ||
+        target.isContentEditable ||
+        Boolean(target.closest?.('[contenteditable="true"]')))
+    ) {
+      return;
+    }
+
     // Track typed characters
     if (e.key) {
       typedKeys.current += e.key.toLowerCase();

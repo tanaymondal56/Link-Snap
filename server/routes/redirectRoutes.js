@@ -58,7 +58,7 @@ const PREFIX_SKIP_PATHS = [
 ];
 
 // File extensions that should never be treated as short URLs
-const SKIP_EXTENSIONS = ['.js', '.css', '.png', '.jpg', '.jpeg', '.gif', '.svg', '.ico', '.webp', '.woff', '.woff2', '.ttf', '.map', '.json', '.txt', '.xml'];
+const SKIP_EXTENSIONS = ['.js', '.css', '.html', '.png', '.jpg', '.jpeg', '.gif', '.svg', '.ico', '.webp', '.woff', '.woff2', '.ttf', '.map', '.json', '.txt', '.xml'];
 
 // Middleware to skip redirect for known frontend routes and static files
 const skipFrontendRoutes = (req, res, next) => {

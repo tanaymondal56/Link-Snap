@@ -57,6 +57,7 @@ import { stopBanScheduler } from './services/banScheduler.js';
 import { startCronJobs, stopCronJobs } from './services/cronService.js';
 import compression from 'compression';
 import mongoose from 'mongoose';
+mongoose.set('sanitizeFilter', true);
 import { connectRedis, checkRedisConnection, disconnectRedis, isRedisConfigured } from './config/redis.js';
 import { seedBloomFilters } from './services/bloomFilterService.js';
 
@@ -159,7 +160,7 @@ app.use(helmet({
       defaultSrc: ["'none'"],
       scriptSrc: [
         "'self'",
-        "'unsafe-inline'",
+        (req, res) => `'nonce-${res.locals.nonce}'`,
         'https://challenges.cloudflare.com',
         'https://checkout.razorpay.com',
         'https://api.razorpay.com',
@@ -301,8 +302,7 @@ app.use(cors({
       return callback(null, true);
     }
 
-    const msg = 'The CORS policy for this site does not allow access from the specified Origin.';
-    return callback(new Error(msg), false);
+    return callback(null, false);
   },
   credentials: true,
   maxAge: 86400, // 24 hours preflight cache
@@ -319,6 +319,7 @@ app.use(cors({
     'Secure-Session-Response',
     'Sec-Session-Challenge',
     'Secure-Session-Challenge',
+    'X-WebAuthn-RP-ID',
   ],
 }));
 
@@ -367,7 +368,7 @@ app.use(cookieSession({
     }
     return secret || 'dev-only-insecure-session-key';
   })()],
-  maxAge: 24 * 60 * 60 * 1000, // 24 hours
+  maxAge: 30 * 24 * 60 * 60 * 1000, // 30 days (aligned with XSRF-TOKEN cookie lifetime)
   secure: cookieSecure,
   httpOnly: true,
   sameSite: cookieSameSite,
@@ -418,6 +419,20 @@ const CSRF_EXEMPT_PATHS = [
 app.use((req, res, next) => {
   const isSafeMethod = req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS';
   if (!isSafeMethod && CSRF_EXEMPT_PATHS.some((re) => re.test(req.path))) {
+    // Re-seed XSRF-TOKEN cookie & attach req.csrfToken on /api/auth/refresh without blocking on missing CSRF header
+    if (req.path === '/api/auth/refresh') {
+      const originalMethod = req.method;
+      req.method = 'GET';
+      try {
+        return csrfMiddleware(req, res, (err) => {
+          req.method = originalMethod;
+          next(err);
+        });
+      } catch (err) {
+        req.method = originalMethod;
+        return next(err);
+      }
+    }
     return next();
   }
   return csrfMiddleware(req, res, next);
@@ -519,6 +534,10 @@ app.use('/', redirectRoutes);
     res.status(204).end();
   });
 
+  app.get('/', (req, res) => {
+    res.send('Link Snap API is running...');
+  });
+
   // Catch-all for 404s (Express 5 path-to-regexp compatible syntax)
   app.get('{*path}', (req, res) => {
     // Return proper 404 response for invalid short URLs
@@ -527,10 +546,6 @@ app.use('/', redirectRoutes);
       shortId: req.path.slice(1), // Remove leading slash
       suggestion: 'This link may have expired or been deleted'
     });
-  });
-
-  app.get('/', (req, res) => {
-    res.send('Link Snap API is running...');
   });
 
 // Error Handler
@@ -546,10 +561,10 @@ const startServer = async () => {
       logger.info(`Server running in ${process.env.NODE_ENV} mode on port ${PORT}`);
     });
 
-    // Enforce strict HTTP timeouts (Defense-in-depth against Slowloris socket exhaustion)
-    server.headersTimeout = 10000;  // 10s max to receive full request headers
-    server.requestTimeout = 30000;  // 30s max for full request lifecycle
-    server.keepAliveTimeout = 5000; // 5s keep-alive window
+    // HTTP keep-alive & timeout alignment (cloudflared origin pool uses 90s keep-alive)
+    server.keepAliveTimeout = 95000; // 95s > cloudflared 90s pool idle timeout
+    server.headersTimeout = 96000;   // Must exceed keepAliveTimeout in Node.js
+    server.requestTimeout = 30000;   // 30s max for full request lifecycle
 
     await connectDB();
 

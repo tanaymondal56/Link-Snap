@@ -6,6 +6,7 @@ import mongoose from 'mongoose';
 import { getUserIP } from '../middleware/strictProxyGate.js';
 import { redisDel } from '../config/redis.js';
 import { invalidateUserAnalyticsCache } from './analyticsController.js';
+import { invalidateSubscriptionCache } from '../services/cacheService.js';
 
 
 /**
@@ -93,7 +94,7 @@ export const getAuditLogs = async (req, res) => {
     const skip = (page - 1) * limit;
     
     // Validate query parameters to prevent NoSQL injection
-    const allowedActions = ['created', 'updated', 'resumed', 'cancelled', 'paused', 'expired', 'overridden', 'synced', 'deleted'];
+    const allowedActions = ['created', 'updated', 'resumed', 'cancelled', 'paused', 'expired', 'overridden', 'synced', 'deleted', 'razorpay_payment'];
     const allowedSources = ['webhook', 'admin', 'system', 'user'];
     
     const rawAction = req.query.action;
@@ -200,8 +201,9 @@ export const overrideUserSubscription = async (req, res) => {
     }
     if (status) updateObj['subscription.status'] = status;
     if (periodEnd) updateObj['subscription.currentPeriodEnd'] = periodEnd;
+    const adminTag = req.user.snapId || req.user.username || 'MASTER';
     updateObj['subscription.currentPeriodStart'] = now;
-    updateObj['subscription.variantId'] = `ADMIN-OVERRIDE-${req.user.snapId}`;
+    updateObj['subscription.variantId'] = `ADMIN-OVERRIDE-${adminTag}`;
     
     const updatedUser = await User.findByIdAndUpdate(
       userId,
@@ -241,11 +243,14 @@ export const overrideUserSubscription = async (req, res) => {
       logger.error(`[Admin Override Audit Error] ${auditErr.message}`);
     }
     
-    // Invalidate user cache and analytics cache immediately
-    await redisDel(`ls:user:${userId}`).catch(() => {});
-    await invalidateUserAnalyticsCache(userId).catch(() => {});
+    // Invalidate user, usage, subscription, and analytics caches immediately
+    await Promise.all([
+      redisDel(`ls:user:${userId}`, `ls:usage:${userId}`).catch(() => {}),
+      invalidateSubscriptionCache(userId).catch(() => {}),
+      invalidateUserAnalyticsCache(userId).catch(() => {}),
+    ]);
 
-    logger.info(`[Admin Override] Admin ${req.user.snapId} changed ${user.snapId} subscription: tier=${tier}, status=${status}, days=${durationDays}. Reason: ${reason || 'N/A'}`);
+    logger.info(`[Admin Override] Admin ${adminTag} changed ${user.snapId} subscription: tier=${tier}, status=${status}, days=${durationDays}. Reason: ${reason || 'N/A'}`);
     
     res.json({
       message: 'Subscription updated',
@@ -306,6 +311,7 @@ export const syncUserSubscription = async (req, res) => {
       const response = await axios.get(
         `https://api.lemonsqueezy.com/v1/subscriptions/${subscriptionId}`,
         {
+          timeout: 10000,
           headers: {
             'Accept': 'application/vnd.api+json',
             'Authorization': `Bearer ${process.env.LEMONSQUEEZY_API_KEY}`
@@ -326,16 +332,19 @@ export const syncUserSubscription = async (req, res) => {
         tier = 'business';
       }
       
-      // Update user with fresh data
+      // Update user with fresh data (null-safe date guards)
+      const periodStart = lsData.created_at ? new Date(lsData.created_at) : new Date();
+      const rawPeriodEnd = lsData.renews_at || lsData.ends_at;
+      const periodEnd = rawPeriodEnd ? new Date(rawPeriodEnd) : null;
       const updatedUser = await User.findByIdAndUpdate(userId, {
         $set: {
           'subscription.status': lsData.status,
           'subscription.tier': tier,
-          'subscription.currentPeriodStart': new Date(lsData.created_at),
-          'subscription.currentPeriodEnd': new Date(lsData.renews_at || lsData.ends_at),
+          'subscription.currentPeriodStart': periodStart,
+          ...(periodEnd ? { 'subscription.currentPeriodEnd': periodEnd } : {}),
           'subscription.customerPortalUrl': lsData.urls?.customer_portal,
           'subscription.updatePaymentUrl': lsData.urls?.update_payment_method,
-          'subscription.cancelledAt': lsData.cancelled ? new Date(lsData.cancelled_at) : null
+          'subscription.cancelledAt': lsData.cancelled && lsData.cancelled_at ? new Date(lsData.cancelled_at) : null
         }
       }, { returnDocument: 'after' }).select('email snapId subscription');
       
@@ -372,9 +381,12 @@ export const syncUserSubscription = async (req, res) => {
         logger.error(`[Admin Sync Audit Error] ${auditErr.message}`);
       }
       
-      // Invalidate user cache and analytics cache immediately
-      await redisDel(`ls:user:${userId}`).catch(() => {});
-      await invalidateUserAnalyticsCache(userId).catch(() => {});
+      // Invalidate user, usage, subscription, and analytics caches immediately
+      await Promise.all([
+        redisDel(`ls:user:${userId}`, `ls:usage:${userId}`).catch(() => {}),
+        invalidateSubscriptionCache(userId).catch(() => {}),
+        invalidateUserAnalyticsCache(userId).catch(() => {}),
+      ]);
 
       logger.info(`[Admin Sync] Synced subscription for ${user.snapId} from Lemon Squeezy`);
       
@@ -518,11 +530,14 @@ export const deleteUserSubscription = async (req, res) => {
       { returnDocument: 'after' }
     ).select('email snapId subscription');
     
-    // Invalidate user cache and analytics cache immediately
-    await redisDel(`ls:user:${userId}`).catch(() => {});
-    await invalidateUserAnalyticsCache(userId).catch(() => {});
+    // Invalidate user, usage, subscription, and analytics caches immediately
+    await Promise.all([
+      redisDel(`ls:user:${userId}`, `ls:usage:${userId}`).catch(() => {}),
+      invalidateSubscriptionCache(userId).catch(() => {}),
+      invalidateUserAnalyticsCache(userId).catch(() => {}),
+    ]);
 
-    logger.warn(`[SUBSCRIPTION DELETED] Admin ${req.user.snapId} permanently deleted subscription for user ${user.snapId} (${user.email}). Previous tier: ${user.subscription?.tier}. Reason: ${reason.trim()}`);
+    logger.warn(`[SUBSCRIPTION DELETED] Admin ${req.user.snapId || req.user.username || 'MASTER'} permanently deleted subscription for user ${user.snapId} (${user.email}). Previous tier: ${user.subscription?.tier}. Reason: ${reason.trim()}`);
     
     res.json({
       message: auditSuccess 

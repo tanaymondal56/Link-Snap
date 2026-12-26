@@ -3,15 +3,17 @@ import mongoose from 'mongoose';
 import { z } from 'zod';
 import validator from 'validator';
 import logger from '../utils/logger.js';
-import { redisGet, redisSet, redisDel } from '../config/redis.js';
+import { redisGet, redisSet, redisDel, redisIncr } from '../config/redis.js';
 
-// Cache keys
+// Cache keys (versioned so invalidation is O(1) across all pagination combinations)
 const CACHE_KEYS = {
-    publicList: (skip, limit) => `ls:changelog:public:${skip}:${limit}`,
-    roadmap: (page, limit) => `ls:changelog:roadmap:${page}:${limit}`,
+    listVersion: 'ls:changelog:list_ver',
+    publicList: (ver, skip, limit) => `ls:changelog:public:v${ver}:${skip}:${limit}`,
+    roadmap: (ver, page, limit) => `ls:changelog:roadmap:v${ver}:${page}:${limit}`,
     latestVersion: 'ls:changelog:version',
 };
 const CHANGELOG_TTL = 120; // 2 minutes
+const VERSION_TTL = 300;   // 5 minutes
 
 // Helper to validate ObjectId
 const isValidObjectId = (id) => mongoose.Types.ObjectId.isValid(id);
@@ -59,18 +61,13 @@ const createChangelogSchema = z.object({
 const updateChangelogSchema = createChangelogSchema.partial();
 
 /**
- * Invalidate all paginated changelog and roadmap Redis cache keys.
- * Since pages are keyed by skip/limit, we delete by prefix scan pattern.
+ * Invalidate all paginated changelog, roadmap, and latest-version Redis cache keys in O(1).
  */
 const invalidateChangelogCaches = async () => {
-    await redisDel(
-        CACHE_KEYS.latestVersion,
-        // Common first-page keys for changelog and roadmap
-        CACHE_KEYS.publicList(0, 20),
-        CACHE_KEYS.publicList(0, 50),
-        CACHE_KEYS.roadmap(1, 20),
-        CACHE_KEYS.roadmap(1, 50),
-    );
+    await Promise.all([
+        redisDel(CACHE_KEYS.latestVersion).catch(() => {}),
+        redisIncr(CACHE_KEYS.listVersion, 86400).catch(() => {}),
+    ]);
 };
 
 // @desc    Get published changelogs (Public)
@@ -82,7 +79,8 @@ export const getPublicChangelogs = async (req, res, next) => {
         const limit = Math.min(50, Math.max(1, parseInt(req.query.limit) || 20));
         const skip = Math.max(0, parseInt(req.query.skip) || 0);
 
-        const cacheKey = CACHE_KEYS.publicList(skip, limit);
+        const listVer = (await redisGet(CACHE_KEYS.listVersion).catch(() => null)) ?? '0';
+        const cacheKey = CACHE_KEYS.publicList(listVer, skip, limit);
         const cached = await redisGet(cacheKey);
         if (cached) {
             res.set('Cache-Control', 'public, max-age=60');
@@ -94,7 +92,7 @@ export const getPublicChangelogs = async (req, res, next) => {
                 .sort({ order: -1 }) // Single-field sort for Cosmos DB compatibility
                 .skip(skip)
                 .limit(limit)
-                .select('-__v -history')
+                .select('-__v -history -votes')
                 .lean(),
             Changelog.countDocuments({ isPublished: true })
         ]);
@@ -128,7 +126,8 @@ export const getPublicRoadmap = async (req, res, next) => {
         const limit = Math.min(50, Math.max(1, parseInt(req.query.limit) || 20)); // Default 20, max 50
         const skip = (page - 1) * limit;
 
-        const cacheKey = CACHE_KEYS.roadmap(page, limit);
+        const listVer = (await redisGet(CACHE_KEYS.listVersion).catch(() => null)) ?? '0';
+        const cacheKey = CACHE_KEYS.roadmap(listVer, page, limit);
         let responseData = await redisGet(cacheKey);
 
         if (!responseData) {
@@ -284,7 +283,7 @@ export const createChangelog = async (req, res, next) => {
         if (!validation.success) {
             return res.status(400).json({ 
                 message: 'Validation failed', 
-                errors: validation.error.flatten().fieldErrors 
+                errors: z.flattenError(validation.error).fieldErrors 
             });
         }
 
@@ -337,7 +336,7 @@ export const updateChangelog = async (req, res, next) => {
         if (!validation.success) {
             return res.status(400).json({ 
                 message: 'Validation failed', 
-                errors: validation.error.flatten().fieldErrors 
+                errors: z.flattenError(validation.error).fieldErrors 
             });
         }
 
@@ -357,8 +356,8 @@ export const updateChangelog = async (req, res, next) => {
             return res.status(400).json({ message: 'Scheduled date must be in the future' });
         }
 
-        // Find changelog first to track changes
-        const changelog = await Changelog.findById(req.params.id);
+        // Find changelog first to track changes (include hidden history array)
+        const changelog = await Changelog.findById(req.params.id).select('+history');
 
         if (!changelog) {
             return res.status(404).json({ message: 'Changelog not found' });
@@ -390,6 +389,7 @@ export const updateChangelog = async (req, res, next) => {
 
         // Add history entry if there were actual changes
         if (changedFields.length > 0) {
+            if (!Array.isArray(changelog.history)) changelog.history = [];
             changelog.history.push({
                 action: 'updated',
                 timestamp: new Date(),
@@ -504,7 +504,7 @@ export const togglePublish = async (req, res, next) => {
         if (!isValidObjectId(req.params.id)) {
             return res.status(400).json({ message: 'Invalid changelog ID format' });
         }
-        const changelog = await Changelog.findById(req.params.id);
+        const changelog = await Changelog.findById(req.params.id).select('+history');
 
         if (!changelog) {
             return res.status(404).json({ message: 'Changelog not found' });
@@ -517,6 +517,7 @@ export const togglePublish = async (req, res, next) => {
         // The getPublicRoadmap endpoint filters by isPublished: false, so they won't show on roadmap while published.
         // This effectively hides them from roadmap but preserves data if unpublished later (Fixes Data Loss Edge Case).
         
+        if (!Array.isArray(changelog.history)) changelog.history = [];
         changelog.history.push({
             action: changelog.isPublished ? 'published' : 'unpublished',
             timestamp: new Date(),
@@ -536,21 +537,26 @@ export const togglePublish = async (req, res, next) => {
 // @access  Public
 export const getPublicLatestVersion = async (req, res) => {
     try {
-        // Find the latest PUBLISHED changelog by order
-        const latest = await Changelog.findOne({ isPublished: true })
-            .sort({ order: -1 }) // Single-field sort for Cosmos DB compatibility
-            .select('version date')
-            .lean(); // Use lean() for faster read-only queries
+        // Check Redis cache first (invalidated on create/update/publish/delete/reorder/import)
+        let latest = await redisGet(CACHE_KEYS.latestVersion);
+        if (latest === null || latest === undefined) {
+            const doc = await Changelog.findOne({ isPublished: true })
+                .sort({ order: -1 }) // Single-field sort for Cosmos DB compatibility
+                .select('version date')
+                .lean(); // Use lean() for faster read-only queries
+            latest = doc ? { version: doc.version, date: doc.date } : { version: null, date: null };
+            await redisSet(CACHE_KEYS.latestVersion, VERSION_TTL, latest).catch(() => {});
+        }
 
         // Set cache headers - cache for 5 minutes to reduce API load
         // but still update relatively quickly when new versions are published
         res.set({
             'Cache-Control': 'public, max-age=300', // 5 minutes
-            'ETag': latest ? `"${latest.version}"` : '"0.0.0"'
+            'ETag': latest?.version ? `"${latest.version}"` : '"0.0.0"'
         });
 
         // Handle case when no published changelogs exist
-        if (!latest) {
+        if (!latest?.version) {
             return res.json({ 
                 version: null,
                 message: 'No published versions yet',
@@ -729,7 +735,7 @@ export const bulkImportChangelogs = async (req, res, next) => {
 
             const validation = createChangelogSchema.safeParse(raw);
             if (!validation.success) {
-                const fieldErrors = validation.error.flatten().fieldErrors;
+                const fieldErrors = z.flattenError(validation.error).fieldErrors;
                 const firstField = Object.keys(fieldErrors)[0];
                 const firstError = firstField
                     ? `${firstField}: ${fieldErrors[firstField][0]}`
@@ -893,6 +899,7 @@ export const reorderChangelogs = async (req, res, next) => {
             }));
             
             await Changelog.bulkWrite(bulkOps);
+            await invalidateChangelogCaches();
             
             return res.json({ message: 'Changelogs reordered successfully' });
         }
@@ -910,6 +917,7 @@ export const reorderChangelogs = async (req, res, next) => {
         }));
         
         await Changelog.bulkWrite(bulkOps);
+        await invalidateChangelogCaches();
         
         res.json({ 
             message: `Normalized order for ${changelogs.length} changelogs`,

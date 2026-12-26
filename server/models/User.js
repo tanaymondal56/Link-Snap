@@ -138,7 +138,7 @@ const userSchema = new mongoose.Schema({
       default: null
     },
     razorpay: {
-      orderId: { type: String, index: true },
+      orderId: { type: String }, // Indexed uniquely (sparse) below as razorpay_order_idempotency
       paymentId: { type: String, index: true },
     },
     customerId: { type: String, index: true }, // lemon_squeezy_customer_id
@@ -282,6 +282,11 @@ userSchema.index(
   { 'subscription.razorpay.orderId': 1 },
   { unique: true, sparse: true, name: 'razorpay_order_idempotency' }
 );
+// Sparse lookup indexes for email verification & password reset tokens
+userSchema.index({ verificationToken: 1 }, { sparse: true });
+userSchema.index({ resetPasswordToken: 1 }, { sparse: true });
+// Compound index for admin subscription recent upgrades query
+userSchema.index({ 'subscription.tier': 1, 'subscription.currentPeriodStart': -1 });
 
 
 const User = mongoose.model('User', userSchema);

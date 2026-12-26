@@ -23,8 +23,8 @@ const isValidImageUrl = (url) => {
   const queryIndex = url.indexOf('?');
   const path = queryIndex > 0 ? lower.slice(0, queryIndex) : lower;
 
-  // Check for valid image extension
-  const validExtensions = ['.jpg', '.jpeg', '.png', '.gif', '.webp', '.svg'];
+  // Check for valid raster image extension (explicitly exclude .svg to prevent SVG script/XSS payloads)
+  const validExtensions = ['.jpg', '.jpeg', '.png', '.gif', '.webp'];
   return validExtensions.some(ext => path.endsWith(ext));
 };
 
@@ -117,21 +117,16 @@ export const getPublicProfile = async (req, res) => {
     // Filter out any null refs (deleted links)
     const pinnedLinks = (user.bioPage?.pinnedLinks || []).filter(Boolean);
 
-    // Determine subscription status for badge/ad
-    const subTier = user.subscription?.tier || 'free';
+    // Determine authoritative subscription status via getEffectiveTier (handles period expiry accurately)
+    const effectiveTier = getEffectiveTier(user);
     const subStatus = user.subscription?.status;
-    const hadSubscription = !!user.subscription?.subscriptionId; // Ever had a paid subscription
+    const hadSubscription = Boolean(user.subscription?.subscriptionId || (user.subscription?.tier && user.subscription.tier !== 'free'));
 
-    // isPro: ONLY show badge if tier is pro/business AND status is STRICTLY active or on_trial
-    // cancelled, expired, past_due, paused should NOT show Pro badge
-    const isActiveSub = subStatus === 'active' || subStatus === 'on_trial';
-    const isPro = ['pro', 'business'].includes(subTier) && isActiveSub;
-
-    // isExpired: Previously had a subscription but it's no longer showing as Pro
-    // This covers: cancelled, expired, past_due, paused, manual downgrade (tier=free), etc.
+    // isPro: strictly active/on_trial AND non-expired effective paid tier
+    const isPro = ['pro', 'business'].includes(effectiveTier);
     const isExpired = hadSubscription && !isPro;
 
-    logger.debug(`[Bio] User: ${username} | Tier: ${subTier} | Status: ${subStatus} | isPro: ${isPro} | isExpired: ${isExpired}`);
+    logger.debug(`[Bio] User: ${username} | EffectiveTier: ${effectiveTier} | Status: ${subStatus} | isPro: ${isPro} | isExpired: ${isExpired}`);
 
     // Build response with only public fields
     const responseData = {
@@ -142,7 +137,7 @@ export const getPublicProfile = async (req, res) => {
       isVerified: user.isVerified || false,
       eliteId: user.eliteId || null,
       idTier: user.idTier || null,
-      subscriptionTier: user.subscription?.tier || 'free',
+      subscriptionTier: effectiveTier,
       theme: user.bioPage?.theme || 'default',
       customTheme: user.bioPage?.customTheme || null,
       socials: user.bioPage?.socials || {},
@@ -256,7 +251,7 @@ export const updateBioSettings = async (req, res) => {
         user.bioPage.customTheme = validatedTheme;
       }
     }
-    if (socials !== undefined && typeof socials === 'object') {
+    if (socials !== undefined && socials !== null && typeof socials === 'object' && !Array.isArray(socials)) {
       // Sanitize all social link values
       const sanitizedSocials = {};
       for (const [key, value] of Object.entries(socials)) {

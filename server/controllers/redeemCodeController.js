@@ -7,6 +7,7 @@ import mongoose from 'mongoose';
 import { calculateSubscriptionEndDate } from '../utils/dateUtils.js';
 import { getEffectiveTier } from '../services/subscriptionService.js';
 import { invalidateUserAnalyticsCache } from './analyticsController.js';
+import { invalidateSubscriptionCache } from '../services/cacheService.js';
 
 // Valid duration formats: 1-29 days, 1/3/6 months, 1 year, lifetime
 const isValidDuration = (d) => typeof d === 'string' && /^(lifetime|1_year|6_months|3_months|1_month|([1-9]|[12][0-9])_days?)$/.test(d);
@@ -29,7 +30,7 @@ export const generateRedeemCode = async (req, res) => {
     }
 
     // Generate or use custom code
-    let code = customCode?.toUpperCase().trim();
+    let code = typeof customCode === 'string' ? customCode.toUpperCase().trim() : '';
     if (!code) {
       code = RedeemCode.generateCode(tier, duration);
     }
@@ -79,7 +80,9 @@ export const generateRedeemCode = async (req, res) => {
  */
 export const listRedeemCodes = async (req, res) => {
   try {
-    const { page = 1, limit = 20, active } = req.query;
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const limit = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 20));
+    const { active } = req.query;
 
     const query = {};
     if (active === 'true') query.isActive = true;
@@ -90,7 +93,7 @@ export const listRedeemCodes = async (req, res) => {
         .populate('createdBy', 'email snapId')
         .sort({ createdAt: -1 })
         .skip((page - 1) * limit)
-        .limit(parseInt(limit))
+        .limit(limit)
         .lean(),
       RedeemCode.countDocuments(query)
     ]);
@@ -156,10 +159,11 @@ export const updateRedeemCode = async (req, res) => {
     }
 
     // Handle code string update check
-    if (newCode && newCode !== existingCode.code) {
-      const duplicate = await RedeemCode.findOne({ code: newCode.toUpperCase().trim() });
+    if (typeof newCode === 'string' && newCode.trim() && newCode.toUpperCase().trim() !== existingCode.code) {
+      const normalizedNewCode = newCode.toUpperCase().trim();
+      const duplicate = await RedeemCode.findOne({ code: normalizedNewCode });
       if (duplicate) return res.status(400).json({ message: 'Code already exists' });
-      updates.code = newCode.toUpperCase().trim();
+      updates.code = normalizedNewCode;
     }
 
     const updatedCode = await RedeemCode.findByIdAndUpdate(
@@ -235,7 +239,7 @@ export const redeemCode = async (req, res) => {
     const { code } = req.body;
     const user = req.user;
 
-    if (!code) {
+    if (!code || typeof code !== 'string') {
       return res.status(400).json({ message: 'Code is required' });
     }
 
@@ -290,14 +294,18 @@ export const redeemCode = async (req, res) => {
     // Cosmos DB compatible: uses findOneAndUpdate with atomic $inc
     // ═══════════════════════════════════════════════════════════════════════════════
 
-    // Step 1: ATOMICALLY claim the code (check limits + increment in one operation)
+    // Step 1: ATOMICALLY claim the code (check active, expiry, maxUses, and duplicate user in one operation)
     const claimResult = await RedeemCode.findOneAndUpdate(
       {
         _id: redeemCodeDoc._id,
         isActive: true,
-        usedCount: { $lt: redeemCodeDoc.maxUses },  // Atomic limit check
-        // Ensure user hasn't already redeemed (Cosmos DB compatible array check)
-        'usedBy.user': { $ne: user._id }
+        $expr: { $lt: ['$usedCount', '$maxUses'] },
+        $or: [
+          { expiresAt: null },
+          { expiresAt: { $exists: false } },
+          { expiresAt: { $gt: now } },
+        ],
+        'usedBy.user': { $nin: [user._id] },
       },
       {
         $inc: { usedCount: 1 },
@@ -312,54 +320,75 @@ export const redeemCode = async (req, res) => {
       { returnDocument: 'after' }
     );
 
-    // If claim failed, code was fully used or user already redeemed
+    // If claim failed, code was expired, fully used, or already redeemed by this user
     if (!claimResult) {
-      // Re-check to give specific error message
       const recheckCode = await RedeemCode.findById(redeemCodeDoc._id);
       if (recheckCode?.usedBy.some(u => u.user.toString() === user._id.toString())) {
         return res.status(400).json({ message: 'You have already used this code' });
       }
+      if (recheckCode?.expiresAt && new Date(recheckCode.expiresAt) <= now) {
+        return res.status(400).json({ message: 'This code has expired' });
+      }
       return res.status(400).json({ message: 'This code has reached its usage limit' });
     }
 
-    // Step 2: Code successfully claimed - now safely upgrade user subscription
-    // Calculate dates for subscription
-    let startDate = now;
-    if (
-      user.subscription?.currentPeriodEnd && 
-      user.subscription.status === 'active' && 
-      currentTier === redeemCodeDoc.tier
-    ) {
-      const existingEnd = new Date(user.subscription.currentPeriodEnd);
-      if (existingEnd > now) {
-        startDate = existingEnd;
-      }
-    }
-    const endDate = calculateSubscriptionEndDate(startDate, redeemCodeDoc.duration);
-
-    // Update user subscription (safe - code is already claimed)
-    await User.findByIdAndUpdate(
-      user._id,
-      {
-        $set: {
-          'subscription.tier': redeemCodeDoc.tier,
-          'subscription.status': 'active',
-          'subscription.billingCycle': redeemCodeDoc.duration === 'lifetime' ? 'lifetime' : 'one_time',
-          'subscription.currentPeriodStart': now,
-          'subscription.currentPeriodEnd': endDate,
-          'subscription.variantId': `REDEEM-${redeemCodeDoc.code}`,
-          // Clear external subscription data to prevent confusion
-          'subscription.subscriptionId': null,
-          'subscription.customerPortalUrl': null,
-          'subscription.updatePaymentUrl': null,
+    // Step 2: Code successfully claimed - re-read fresh user subscription and update with compensating rollback on failure
+    let endDate;
+    try {
+      const freshUser = await User.findById(user._id).select('subscription').lean();
+      const freshTier = freshUser ? getEffectiveTier(freshUser) : currentTier;
+      let startDate = now;
+      if (
+        freshUser?.subscription?.currentPeriodEnd &&
+        freshUser.subscription.status === 'active' &&
+        freshTier === redeemCodeDoc.tier
+      ) {
+        const existingEnd = new Date(freshUser.subscription.currentPeriodEnd);
+        if (existingEnd > now) {
+          startDate = existingEnd;
         }
-      },
-      { returnDocument: 'after' }
-    );
+      }
+      endDate = calculateSubscriptionEndDate(startDate, redeemCodeDoc.duration);
 
-    // Invalidate Redis user session cache immediately so fresh tier is served
-    await redisDel(`ls:user:${user._id}`).catch(() => {});
-    await invalidateUserAnalyticsCache(user._id).catch(() => {});
+      const updatedUserDoc = await User.findByIdAndUpdate(
+        user._id,
+        {
+          $set: {
+            'subscription.tier': redeemCodeDoc.tier,
+            'subscription.status': 'active',
+            'subscription.billingCycle': redeemCodeDoc.duration === 'lifetime' ? 'lifetime' : 'one_time',
+            'subscription.currentPeriodStart': now,
+            'subscription.currentPeriodEnd': endDate,
+            'subscription.variantId': `REDEEM-${redeemCodeDoc.code}`,
+            // Clear external subscription data to prevent confusion
+            'subscription.subscriptionId': null,
+            'subscription.customerPortalUrl': null,
+            'subscription.updatePaymentUrl': null,
+          }
+        },
+        { returnDocument: 'after' }
+      );
+      if (!updatedUserDoc) {
+        throw new Error('User document not found during redemption update');
+      }
+    } catch (upgradeErr) {
+      // Compensating rollback so failed user updates never permanently burn a redeem code
+      await RedeemCode.updateOne(
+        { _id: redeemCodeDoc._id, usedCount: { $gt: 0 } },
+        {
+          $inc: { usedCount: -1 },
+          $pull: { usedBy: { user: user._id } },
+        }
+      ).catch(rbErr => logger.error(`[Redeem Code] Rollback failed for ${redeemCodeDoc.code}: ${rbErr.message}`));
+      throw upgradeErr;
+    }
+
+    // Invalidate Redis user, usage, analytics, and subscription caches immediately
+    await Promise.all([
+      redisDel(`ls:user:${user._id}`, `ls:usage:${user._id}`).catch(() => {}),
+      invalidateSubscriptionCache(user._id).catch(() => {}),
+      invalidateUserAnalyticsCache(user._id).catch(() => {}),
+    ]);
 
     // Write to subscription audit log
     try {
@@ -417,7 +446,7 @@ export const validateRedeemCode = async (req, res) => {
     const { code } = req.body;
     const user = req.user;
 
-    if (!code) return res.status(400).json({ message: 'Code is required' });
+    if (!code || typeof code !== 'string') return res.status(400).json({ message: 'Code is required' });
 
     const redeemCodeDoc = await RedeemCode.findOne({
       code: code.toUpperCase().trim()

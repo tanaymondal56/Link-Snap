@@ -133,7 +133,8 @@ export const getAllLinks = async (req, res) => {
             total
         });
     } catch (error) {
-        res.status(500).json({ message: error.message });
+        logger.error(`[Admin Links] Get all links error: ${error.message}`);
+        res.status(500).json({ message: 'Failed to load links' });
     }
 };
 
@@ -143,6 +144,9 @@ export const getAllLinks = async (req, res) => {
 // @access  Admin
 export const updateLinkStatus = async (req, res) => {
     try {
+        if (!mongoose.Types.ObjectId.isValid(req.params.linkId)) {
+            return res.status(400).json({ message: 'Invalid link ID format' });
+        }
         const url = await Url.findById(req.params.linkId);
 
         if (!url) {
@@ -165,7 +169,8 @@ export const updateLinkStatus = async (req, res) => {
 
         res.json({ message: `Link ${newStatus ? 'activated' : 'disabled'}`, url: updatedUrl });
     } catch (error) {
-        res.status(500).json({ message: error.message });
+        logger.error(`[Admin Links] Update link status error: ${error.message}`);
+        res.status(500).json({ message: 'Failed to update link status' });
     }
 };
 
@@ -174,6 +179,9 @@ export const updateLinkStatus = async (req, res) => {
 // @access  Admin
 export const deleteLinkAdmin = async (req, res) => {
     try {
+        if (!mongoose.Types.ObjectId.isValid(req.params.linkId)) {
+            return res.status(400).json({ message: 'Invalid link ID format' });
+        }
         const url = await Url.findById(req.params.linkId);
 
         if (!url) {
@@ -204,7 +212,8 @@ export const deleteLinkAdmin = async (req, res) => {
 
         res.json({ message: 'Link and associated data removed' });
     } catch (error) {
-        res.status(500).json({ message: error.message });
+        logger.error(`[Admin Links] Delete link error: ${error.message}`);
+        res.status(500).json({ message: 'Failed to delete link' });
     }
 };
 
@@ -262,7 +271,8 @@ export const overrideLinkSafety = async (req, res) => {
             previousStatus
         });
     } catch (error) {
-        res.status(500).json({ message: error.message });
+        logger.error(`[Admin Links] Override safety error: ${error.message}`);
+        res.status(500).json({ message: 'Failed to override link safety status' });
     }
 };
 
@@ -327,6 +337,7 @@ export const rescanLinkSafety = async (req, res) => {
             scanResult: safetyResult
         });
     } catch (error) {
-        res.status(500).json({ message: error.message });
+        logger.error(`[Admin Links] Rescan safety error: ${error.message}`);
+        res.status(500).json({ message: 'Failed to rescan link safety' });
     }
 };

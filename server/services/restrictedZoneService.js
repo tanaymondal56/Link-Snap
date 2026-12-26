@@ -1,6 +1,15 @@
 import { LRUCache } from 'lru-cache';
 import logger from '../utils/logger.js';
-import { redisGet, redisSet, redisDel, redisIncr, redisScan, getRedisClient } from '../config/redis.js';
+import {
+    redisGet,
+    redisSet,
+    redisDel,
+    redisUnlink,
+    redisMGet,
+    redisIncr,
+    redisScanAll,
+    getRedisClient,
+} from '../config/redis.js';
 import { isInternalClusterIP, formatPreferredIP } from '../utils/ipUtils.js';
 
 /**
@@ -48,24 +57,24 @@ const BURST_CONFIG = {
     CLICK_WINDOW_SEC: 2,  // within 2 seconds
 };
 
-// In-Memory Fallbacks (for single-pod dev mode or temporary Redis outages)
+// In-Memory Fallbacks (bounded for 350MB V8 heap limit during temporary Redis outages)
 const localJailCache = new LRUCache({
-    max: 20000,
+    max: 5000,
     ttl: 24 * 60 * 60 * 1000, // 24 hours default
 });
 
 const localStrikeCache = new LRUCache({
-    max: 20000,
+    max: 5000,
     ttl: 24 * 60 * 60 * 1000, // 24 hours rolling strike decay
 });
 
 const localBurstCache = new LRUCache({
-    max: 20000,
+    max: 5000,
     ttl: 2000, // 2 seconds
 });
 
 const localThrottleCache = new LRUCache({
-    max: 20000,
+    max: 5000,
     ttl: 60 * 1000, // 1 minute
 });
 
@@ -279,17 +288,18 @@ export const recordViolation = async (rawIp, reason, meta = {}, directBlock = fa
         expiresAt,
     };
 
-    // Store in local cache
-    localJailCache.set(ip, payload, { ttl: durationSeconds * 1000 });
-
-    // Store in Redis
+    // Persist to Redis first; write to local fallback LRU only when Redis is unavailable or write fails
+    let persisted = false;
     try {
         const redis = getRedisClient();
         if (redis) {
-            await redisSet(statusKey, durationSeconds, payload);
+            persisted = await redisSet(statusKey, durationSeconds, payload);
         }
     } catch (err) {
         logger.warn(`[RestrictedZone] Redis set status failed for ${ip}: ${err.message}`);
+    }
+    if (!persisted) {
+        localJailCache.set(ip, payload, { ttl: durationSeconds * 1000 });
     }
 
     logger.warn(`[RestrictedZone] ⚠️ IP ${ip} placed in ${status.toUpperCase()} (Strikes: ${strikes}, Reason: ${finalReason}, Duration: ${durationSeconds}s)`);
@@ -449,9 +459,9 @@ export const releaseIP = async (rawIp) => {
 
         const redis = getRedisClient();
         if (redis) {
-            const [, burstKeys] = await redisScan('0', `ls:burst:click:${ip}:*`, 100);
-            if (burstKeys && burstKeys.length > 0) {
-                await redisDel(...burstKeys);
+            const burstKeys = await redisScanAll(`ls:burst:click:${ip}:*`, 100);
+            if (burstKeys.length > 0) {
+                await redisUnlink(...burstKeys);
             }
         }
     } catch (err) {
@@ -489,12 +499,17 @@ export const manualJailIP = async (rawIp, durationSeconds = 86400, reason = 'adm
         expiresAt,
     };
 
-    localJailCache.set(ip, payload, { ttl: durationSeconds * 1000 });
-
+    let persisted = false;
     try {
-        await redisSet(`ls:jail:status:${ip}`, durationSeconds, payload);
+        const redis = getRedisClient();
+        if (redis) {
+            persisted = await redisSet(`ls:jail:status:${ip}`, durationSeconds, payload);
+        }
     } catch (err) {
         logger.warn(`[RestrictedZone] Redis set failed during manual jail for ${ip}: ${err.message}`);
+    }
+    if (!persisted) {
+        localJailCache.set(ip, payload, { ttl: durationSeconds * 1000 });
     }
 
     logger.warn(`[RestrictedZone] 🔒 Admin manually jailed IP ${ip} as ${status.toUpperCase()} for ${durationSeconds}s`);
@@ -510,24 +525,22 @@ export const listJailedIPs = async () => {
     const map = new Map();
     const redis = getRedisClient();
 
-    // 1. Gather from Redis if available (distributed single source of truth)
+    // 1. Gather from Redis if available (distributed single source of truth via SCAN ALL + batched MGET)
     if (redis) {
         try {
-            let cursor = '0';
-            do {
-                const [nextCursor, keys] = await redisScan(cursor, 'ls:jail:status:*', 100);
-                cursor = nextCursor;
-
-                for (const key of keys) {
-                    const data = await redisGet(key);
-                    if (data && data.ip && data.expiresAt > Date.now()) {
+            const keys = await redisScanAll('ls:jail:status:*', 100);
+            if (keys.length > 0) {
+                const records = await redisMGet(...keys);
+                const now = Date.now();
+                for (const data of records) {
+                    if (data && data.ip && data.expiresAt > now) {
                         map.set(data.ip, {
                             ...data,
-                            remainingSeconds: Math.max(0, Math.ceil((data.expiresAt - Date.now()) / 1000)),
+                            remainingSeconds: Math.max(0, Math.ceil((data.expiresAt - now) / 1000)),
                         });
                     }
                 }
-            } while (cursor !== '0' && cursor !== 0);
+            }
 
             // Purge any stale entries in local pod cache that are no longer active in Redis
             for (const [ip] of localJailCache.entries()) {

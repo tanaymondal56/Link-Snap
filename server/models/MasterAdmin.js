@@ -62,23 +62,18 @@ masterAdminSchema.virtual('fullName').get(function () {
   return this.firstName || this.lastName || '';
 });
 
-// Encrypt password using bcrypt
-// Encrypt password using bcrypt
-masterAdminSchema.pre('save', function (next) {
-  const user = this;
-  if (!user.isModified('password')) {
-    return next();
+// Encrypt password using bcrypt (Mongoose 9 async middleware — no next() callback)
+masterAdminSchema.pre('save', async function () {
+  if (!this.isModified('password')) {
+    return;
   }
-  
-  bcrypt.genSalt(12)
-    .then(salt => bcrypt.hash(user.password, salt))
-    .then(hash => {
-      user.password = hash;
-      next();
-    })
-    .catch(error => {
-      next(new Error('Password encryption failed: ' + error.message));
-    });
+
+  try {
+    const salt = await bcrypt.genSalt(12);
+    this.password = await bcrypt.hash(this.password, salt);
+  } catch (error) {
+    throw new Error('Password encryption failed: ' + error.message, { cause: error });
+  }
 });
 
 // Match password (Frontend compatibility)

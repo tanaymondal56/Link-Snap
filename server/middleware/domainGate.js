@@ -1,26 +1,10 @@
-import crypto from 'node:crypto';
 import logger from '../utils/logger.js';
+import { safeCompare } from '../utils/cryptoUtils.js';
 
-/**
- * Safely compare two strings in constant time to prevent timing attacks.
- * Uses SHA-256 digest comparison so inputs are normalized to equal length buffers.
- *
- * @param {string} a
- * @param {string} b
- * @returns {boolean}
- */
-const safeTimingCompare = (a, b) => {
-  if (typeof a !== 'string' || typeof b !== 'string' || !a || !b) {
-    return false;
-  }
-  try {
-    const hashA = crypto.createHash('sha256').update(a).digest();
-    const hashB = crypto.createHash('sha256').update(b).digest();
-    return crypto.timingSafeEqual(hashA, hashB);
-  } catch {
-    return false;
-  }
-};
+const isBetaPagesPreview = (host) =>
+  typeof host === 'string' &&
+  host.endsWith('.link-snap.pages.dev') &&
+  host.includes('beta');
 
 /**
  * Extracts normalized hostnames from various request headers
@@ -121,11 +105,12 @@ export const isBetaOrLocalEnvironment = (req) => {
   const reqCfClientId = getHdr('cf-access-client-id');
   const reqCfClientSecret = getHdr('cf-access-client-secret');
 
-  const isBffSecretValid = Boolean(bffSecret && safeTimingCompare(reqBffSecret, bffSecret));
+  const isBffSecretValid = Boolean(bffSecret && safeCompare(reqBffSecret, bffSecret));
   const isCfAccessValid = Boolean(
     cfClientId &&
-    safeTimingCompare(reqCfClientId, cfClientId) &&
-    (!cfClientSecret || safeTimingCompare(reqCfClientSecret, cfClientSecret))
+    cfClientSecret &&
+    safeCompare(reqCfClientId, cfClientId) &&
+    safeCompare(reqCfClientSecret, cfClientSecret)
   );
   // Cryptographically verify BFF_SECRET or Cloudflare Access Service Token;
   // only fall back to plain x-linksnap-bff === 'true' when explicitly in development environment.
@@ -150,7 +135,7 @@ export const isBetaOrLocalEnvironment = (req) => {
     xForwardedHost === 'beta.lksnp.qzz.io' ||
     (xForwardedHost.endsWith('.lksnp.qzz.io') &&
       (xForwardedHost.startsWith('beta.') || xForwardedHost.startsWith('api-beta.'))) ||
-    (xForwardedHost.endsWith('.pages.dev') && xForwardedHost.includes('beta'));
+    isBetaPagesPreview(xForwardedHost);
 
   // 1. Strict production check: if ANY host/origin points directly to production, reject immediately
   for (const host of hostnames) {
@@ -192,7 +177,7 @@ export const isBetaOrLocalEnvironment = (req) => {
       host === 'api-beta.lksnp.qzz.io' ||
       (host.endsWith('.lksnp.qzz.io') &&
         (host.startsWith('beta.') || host.startsWith('api-beta.'))) ||
-      (host.endsWith('.pages.dev') && host.includes('beta'))
+      isBetaPagesPreview(host)
     );
   });
 
@@ -200,21 +185,23 @@ export const isBetaOrLocalEnvironment = (req) => {
     return true;
   }
 
-  // 4. Localhost / Loopback / Local network (for local testing)
-  const isLocalHost = hostnames.some((host) => {
-    return (
-      host === 'localhost' ||
-      host === '127.0.0.1' ||
-      host === '::1' ||
-      host === '[::1]' ||
-      Boolean(host.match(/^192\.168\.\d{1,3}\.\d{1,3}$/)) ||
-      Boolean(host.match(/^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/)) ||
-      Boolean(host.match(/^172\.(1[6-9]|2[0-9]|3[01])\.\d{1,3}\.\d{1,3}$/))
-    );
-  });
+  // 4. Localhost / Loopback / Local network (strictly non-production only — prevents Origin/Referer: http://localhost spoofing in prod)
+  if (process.env.NODE_ENV !== 'production') {
+    const isLocalHost = hostnames.some((host) => {
+      return (
+        host === 'localhost' ||
+        host === '127.0.0.1' ||
+        host === '::1' ||
+        host === '[::1]' ||
+        Boolean(host.match(/^192\.168\.\d{1,3}\.\d{1,3}$/)) ||
+        Boolean(host.match(/^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/)) ||
+        Boolean(host.match(/^172\.(1[6-9]|2[0-9]|3[01])\.\d{1,3}\.\d{1,3}$/))
+      );
+    });
 
-  if (isLocalHost) {
-    return true;
+    if (isLocalHost) {
+      return true;
+    }
   }
 
   // 5. Explicit Environment variable overrides (if no hostnames or during internal tests)

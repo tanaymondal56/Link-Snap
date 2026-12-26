@@ -28,8 +28,8 @@ export const checkLinkLimit = async (req, res, next) => {
             return next();
         }
 
-        // 2. Logged-in User Check (Admins bypass)
-        if (user.role === 'admin') return next();
+        // 2. Logged-in User Check (Admins & Master Admins bypass)
+        if (user.role === 'admin' || user.role === 'master_admin') return next();
 
         const tier = getEffectiveTier(user);
         const config = TIERS[tier];
@@ -159,7 +159,7 @@ export const checkFeature = (featureKeys) => {
 
         const user = req.user;
         if (!user) return res.status(401).json({ message: 'Unauthorized' });
-        if (user.role === 'admin') return next();
+        if (user.role === 'admin' || user.role === 'master_admin') return next();
 
         const tier = getEffectiveTier(user);
         const allowedFeatures = TIERS[tier]?.features || [];
@@ -349,7 +349,7 @@ export const checkAndIncrementClickUsage = async (userId) => {
         }
     }
 
-    if (user.role === 'admin') return { allowed: true };
+    if (user.role === 'admin' || user.role === 'master_admin') return { allowed: true };
 
     const tier = getEffectiveTier(user);
     const config = TIERS[tier];
@@ -422,7 +422,11 @@ export const checkAndIncrementClickUsage = async (userId) => {
         user.clickUsage.count = 0;
         user.clickUsage.resetAt = now;
         if (redis) {
-            await redisSet(cacheKey, 60, user);
+            await Promise.all([
+                redisSet(cacheKey, 60, user),
+                redisDel(`ls:usage_incr:${userIdStr}`),
+                redisDel(`ls:click:user:${userIdStr}`),
+            ]);
         } else {
             usageCache.set(userIdStr, user);
         }

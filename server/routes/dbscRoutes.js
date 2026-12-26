@@ -23,6 +23,35 @@ const cleanHeaderValue = (val) => {
   return trimmed;
 };
 
+const escapeQuotedHeaderVal = (val) => {
+  if (!val || typeof val !== 'string') return 'unknown';
+  return val.replace(/[\r\n"\\;]/g, '').trim() || 'unknown';
+};
+
+/**
+ * Validates standard Chrome DBSC public JWK shape (ES256 EC P-256 or RS256 RSA <= 4096-bit)
+ * and rejects private key parameters or malformed/oversized keys before crypto operations.
+ */
+const isValidDbscPublicJwk = (jwk) => {
+  if (!jwk || typeof jwk !== 'object' || Array.isArray(jwk)) return false;
+  // Reject private key components
+  if (jwk.d || jwk.p || jwk.q || jwk.dp || jwk.dq || jwk.qi || jwk.k) return false;
+  if (jwk.kty === 'EC') {
+    return (
+      jwk.crv === 'P-256' &&
+      typeof jwk.x === 'string' && jwk.x.length > 0 && jwk.x.length <= 128 &&
+      typeof jwk.y === 'string' && jwk.y.length > 0 && jwk.y.length <= 128
+    );
+  }
+  if (jwk.kty === 'RSA') {
+    return (
+      typeof jwk.n === 'string' && jwk.n.length >= 256 && jwk.n.length <= 1024 &&
+      typeof jwk.e === 'string' && jwk.e.length > 0 && jwk.e.length <= 16
+    );
+  }
+  return false;
+};
+
 const extractSessionId = (req) => {
   const rawId = req.headers["sec-secure-session-id"] ||
                 req.headers["sec-session-id"] ||
@@ -70,9 +99,9 @@ router.post('/registration', async (req, res) => {
       return res.status(400).json({ error: "Missing jti in JWS payload" });
     }
 
-    // Convert JWK public key to PEM and verify signature against challenge JTI
-    const publicKeyPem = crypto.createPublicKey({ format: "jwk", key: jwk }).export({ format: "pem", type: "spki" });
-    jwt.verify(proofHeader, publicKeyPem, { algorithms: ["ES256", "RS256"] });
+    if (!isValidDbscPublicJwk(jwk)) {
+      return res.status(400).json({ error: "Unsupported or invalid DBSC public JWK" });
+    }
 
     // The browser sends the session ID via cookie or custom header
     const cleanDbscSessionId = extractSessionId(req);
@@ -96,33 +125,68 @@ router.post('/registration', async (req, res) => {
       return res.status(404).json({ error: "Session not found" });
     }
 
+    // Prevent overwriting an already-bound DBSC hardware key
+    if (session.dbscPublicKeyJwk || session.dbscEnforced) {
+      logger.warn(`[DBSC Registration] Rejected re-registration attempt for already-bound session ${session.dbscSessionId}`);
+      return res.status(409).json({ error: "DBSC session is already bound to a hardware key" });
+    }
+
     // Verify the challenge nonce — prevents a malicious JWS from registering a key to an arbitrary session
     if (!session.dbscChallenge || payload.jti !== session.dbscChallenge) {
       logger.warn(`[DBSC Registration] Challenge mismatch for session ${session.dbscSessionId}`);
       return res.status(401).json({ error: "Registration challenge mismatch: jti does not match stored nonce" });
     }
 
-    // Cryptographically bind public key to this session and mark DBSC as enforced
+    // Convert JWK public key to normalized public key object and verify signature against challenge JTI
+    const publicKeyObj = crypto.createPublicKey({ format: "jwk", key: jwk });
+    const publicKeyPem = publicKeyObj.export({ format: "pem", type: "spki" });
+    jwt.verify(proofHeader, publicKeyPem, { algorithms: ["ES256", "RS256"] });
+    const normalizedJwk = publicKeyObj.export({ format: "jwk" });
+
+    // Atomically bind public key ONLY if still unbound and challenge matches (prevents race/takeover)
     const nextChallenge = crypto.randomBytes(32).toString("base64url");
-    session.dbscPublicKeyJwk = jwk;
-    session.dbscEnforced = true;  // From this point, authMiddleware enforces hardware binding
-    session.dbscChallenge = nextChallenge; // Pre-populate next challenge in DB so it is ready when Chromium triggers refresh
-    session.dbscLastVerifiedAt = new Date();
-    await session.save();
+    const boundSession = await Session.findOneAndUpdate(
+      {
+        _id: session._id,
+        dbscChallenge: payload.jti,
+        $or: [{ dbscPublicKeyJwk: null }, { dbscPublicKeyJwk: { $exists: false } }],
+        dbscEnforced: { $ne: true },
+      },
+      {
+        $set: {
+          dbscPublicKeyJwk: normalizedJwk,
+          dbscEnforced: true,  // From this point, authMiddleware enforces hardware binding
+          dbscChallenge: nextChallenge, // Pre-populate next challenge in DB so it is ready when Chromium triggers refresh
+          dbscLastVerifiedAt: new Date(),
+        },
+      },
+      { returnDocument: 'after' }
+    );
+
+    if (!boundSession) {
+      logger.warn(`[DBSC Registration] Concurrent or duplicate registration rejected for session ${session.dbscSessionId}`);
+      return res.status(409).json({ error: "DBSC session already bound or challenge consumed" });
+    }
 
     // Import generateAccessToken dynamically to avoid circular dependencies
     const { generateAccessToken } = await import('../utils/generateToken.js');
     const MasterAdmin = (await import('../models/MasterAdmin.js')).default;
-    const isMaster = await MasterAdmin.exists({ _id: session.userId });
-    const role = isMaster ? 'master_admin' : 'user';
-    const accessToken = generateAccessToken(session.userId, role, session.dbscSessionId, true);
+    const isMaster = await MasterAdmin.exists({ _id: boundSession.userId });
+    let role = isMaster ? 'master_admin' : 'user';
+    if (!isMaster) {
+      const User = (await import('../models/User.js')).default;
+      const userDoc = await User.findById(boundSession.userId).select('role').lean();
+      if (userDoc?.role) role = userDoc.role;
+    }
+    const accessToken = generateAccessToken(boundSession.userId, role, boundSession.dbscSessionId, true);
 
     // Set Chrome DBSC specification headers and hardware session cookie
-    const termHeader = `(continue); id="${session.dbscSessionId}"`;
+    const safeSessionId = escapeQuotedHeaderVal(boundSession.dbscSessionId);
+    const termHeader = `(continue); id="${safeSessionId}"`;
     res.setHeader("Sec-Session-Response", termHeader);
     res.setHeader("Secure-Session-Response", termHeader);
 
-    setDbscSessionCookies(res, session.dbscSessionId);
+    setDbscSessionCookies(res, boundSession.dbscSessionId);
 
     res.cookie('access_token', accessToken, {
       httpOnly: true,
@@ -160,7 +224,7 @@ router.post('/registration', async (req, res) => {
     });
   } catch (err) {
     logger.error('[DBSC Registration Error]', err.message);
-    return res.status(401).json({ error: "DBSC proof verification failed", details: err.message, stack: err.stack });
+    return res.status(401).json({ error: "DBSC proof verification failed" });
   }
 });
 
@@ -199,18 +263,20 @@ router.post('/refresh', async (req, res) => {
   if (!session || !session.dbscPublicKeyJwk) {
     // Session not found or no DBSC key registered — issue a fresh challenge
     const newChallenge = crypto.randomBytes(32).toString("base64url");
-    const chalHeader = `"${newChallenge}"; id="${cleanDbscSessionId || 'unknown'}"`;
+    const chalHeader = `"${newChallenge}"; id="${escapeQuotedHeaderVal(cleanDbscSessionId)}"`;
     res.setHeader("Sec-Session-Challenge", chalHeader);
     res.setHeader("Secure-Session-Challenge", chalHeader);
     return res.status(401).json({ error: "DBSC challenge required" });
   }
+
+  const safeRefreshSessionId = escapeQuotedHeaderVal(session.dbscSessionId);
 
   if (!proofHeader) {
     // Phase 1: Browser is initiating refresh — issue and persist fresh challenge
     const newChallenge = crypto.randomBytes(32).toString("base64url");
     session.dbscChallenge = newChallenge;
     await session.save();
-    const chalHeader = `"${newChallenge}"; id="${session.dbscSessionId}"`;
+    const chalHeader = `"${newChallenge}"; id="${safeRefreshSessionId}"`;
     res.setHeader("Sec-Session-Challenge", chalHeader);
     res.setHeader("Secure-Session-Challenge", chalHeader);
     return res.status(401).json({ error: "DBSC challenge required" });
@@ -223,7 +289,7 @@ router.post('/refresh', async (req, res) => {
       const newChallenge = crypto.randomBytes(32).toString("base64url");
       session.dbscChallenge = newChallenge;
       await session.save();
-      const chalHeader = `"${newChallenge}"; id="${session.dbscSessionId}"`;
+      const chalHeader = `"${newChallenge}"; id="${safeRefreshSessionId}"`;
       res.setHeader("Sec-Session-Challenge", chalHeader);
       res.setHeader("Secure-Session-Challenge", chalHeader);
       return res.status(401).json({ error: "Invalid proof: missing jti claim" });
@@ -235,7 +301,7 @@ router.post('/refresh', async (req, res) => {
       const newChallenge = crypto.randomBytes(32).toString("base64url");
       session.dbscChallenge = newChallenge;
       await session.save();
-      const chalHeader = `"${newChallenge}"; id="${session.dbscSessionId}"`;
+      const chalHeader = `"${newChallenge}"; id="${safeRefreshSessionId}"`;
       res.setHeader("Sec-Session-Challenge", chalHeader);
       res.setHeader("Secure-Session-Challenge", chalHeader);
       return res.status(401).json({ error: "DBSC challenge required", challenge: newChallenge });
@@ -258,18 +324,18 @@ router.post('/refresh', async (req, res) => {
           dbscLastVerifiedAt: new Date(),
         },
       },
-      { new: true }
+      { returnDocument: 'after' }
     );
     if (!updatedSession) {
       return res.status(401).json({ error: "DBSC challenge already consumed" });
     }
     setDbscSessionCookies(res, session.dbscSessionId);
 
-    const termHeader = `(continue); id="${session.dbscSessionId}"`;
+    const termHeader = `(continue); id="${safeRefreshSessionId}"`;
     res.setHeader("Sec-Session-Response", termHeader);
     res.setHeader("Secure-Session-Response", termHeader);
 
-    const nextChalHeader = `"${nextChallenge}"; id="${session.dbscSessionId}"`;
+    const nextChalHeader = `"${nextChallenge}"; id="${safeRefreshSessionId}"`;
     res.setHeader("Sec-Session-Challenge", nextChalHeader);
     res.setHeader("Secure-Session-Challenge", nextChalHeader);
 
@@ -304,7 +370,7 @@ router.post('/refresh', async (req, res) => {
     const newChallenge = crypto.randomBytes(32).toString("base64url");
     session.dbscChallenge = newChallenge;
     await session.save();
-    const chalHeader = `"${newChallenge}"; id="${session.dbscSessionId}"`;
+    const chalHeader = `"${newChallenge}"; id="${safeRefreshSessionId}"`;
     res.setHeader("Sec-Session-Challenge", chalHeader);
     res.setHeader("Secure-Session-Challenge", chalHeader);
     return res.status(401).json({ error: "Invalid device signature, new challenge issued" });

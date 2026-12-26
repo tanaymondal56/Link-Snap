@@ -44,14 +44,14 @@ const OverviewPage = () => {
 
   const fetchOverviewData = useCallback(async () => {
     try {
-      const { data } = await api.get('/url/my-links');
+      const { data } = await api.get('/url/my-links', { params: { limit: 50 } });
       const links = data.urls || [];
 
-      // Calculate stats
+      // Calculate stats (use server-reported total for accurate totalLinks beyond page limit)
       const now = new Date();
       const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
 
-      const totalClicks = links.reduce((acc, link) => acc + link.clicks, 0);
+      const totalClicks = links.reduce((acc, link) => acc + (link.clicks || 0), 0);
       const linksThisMonth = links.filter(
         (link) => new Date(link.createdAt) >= startOfMonth
       ).length;
@@ -59,21 +59,21 @@ const OverviewPage = () => {
       // For clicks this month, we'd need analytics data - for now estimate
       const clicksThisMonth = links
         .filter((link) => new Date(link.createdAt) >= startOfMonth)
-        .reduce((acc, link) => acc + link.clicks, 0);
+        .reduce((acc, link) => acc + (link.clicks || 0), 0);
 
       setStats({
-        totalLinks: links.length,
+        totalLinks: typeof data.total === 'number' ? data.total : links.length,
         totalClicks,
         linksThisMonth,
         clicksThisMonth,
       });
 
-      // Get 5 most recent links
-      const sorted = [...links].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+      // Get 5 most recent links (non-mutating ES2023 .toSorted)
+      const sorted = links.toSorted((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
       setRecentLinks(sorted.slice(0, 5));
 
-      // Get top 5 by clicks
-      const topByClicks = [...links].sort((a, b) => b.clicks - a.clicks);
+      // Get top 5 by clicks (non-mutating ES2023 .toSorted)
+      const topByClicks = links.toSorted((a, b) => (b.clicks || 0) - (a.clicks || 0));
       setTopLinks(topByClicks.slice(0, 5));
     } catch (error) {
       console.error(error);

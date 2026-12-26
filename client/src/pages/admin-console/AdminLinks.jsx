@@ -38,6 +38,7 @@ import { Loader2 } from 'lucide-react';
 
 import { useAuth } from '../../context/AuthContext';
 import { useExternalLink } from '../../hooks/useExternalLink';
+import { sanitizeHref } from '../../utils/urlHelper';
 
 const AdminLinks = () => {
   const { isAuthChecking } = useAuth();
@@ -84,12 +85,20 @@ const AdminLinks = () => {
   }, [debouncedSearch, page, statusFilter, safetyFilter]);
 
   const isRefreshing = usePullToRefresh(async () => {
-    // Silent refresh
+    // Silent refresh preserving active pagination and filters
     try {
-      const { data } = await api.get(
-        `/admin/links?search=${debouncedSearch}&status=${statusFilter}`
-      );
+      const { data } = await api.get('/admin/links', {
+        params: {
+          page,
+          limit: 20,
+          search: debouncedSearch,
+          status: statusFilter,
+          safety: safetyFilter,
+        },
+      });
       setLinks(data.urls);
+      setTotalPages(data.pages);
+      setTotalLinks(data.total);
       showToast.success('Refreshed');
     } catch {
       showToast.error('Failed to refresh');
@@ -334,7 +343,7 @@ const AdminLinks = () => {
           links.map((link) => (
             <div
               key={link._id}
-              className={`cv-auto bg-white/5 border border-white/10 rounded-xl p-4 space-y-3 ${link.ownerBanned ? 'bg-orange-500/5' : ''}`}
+              className={`bg-white/5 border border-white/10 rounded-xl p-4 space-y-3 ${link.ownerBanned ? 'bg-orange-500/5' : ''}`}
             >
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
@@ -574,7 +583,7 @@ const AdminLinks = () => {
                                   <Copy size={12} aria-hidden="true" />
                                 </button>
                                 <a
-                                  href={rule.url}
+                                  href={sanitizeHref(rule.url)}
                                   target="_blank"
                                   rel="noopener noreferrer"
                                   aria-label="Open URL in new tab"
@@ -614,7 +623,7 @@ const AdminLinks = () => {
                                   <Copy size={12} aria-hidden="true" />
                                 </button>
                                 <a
-                                  href={rule.destination}
+                                  href={sanitizeHref(rule.destination)}
                                   target="_blank"
                                   rel="noopener noreferrer"
                                   aria-label="Open destination in new tab"
@@ -815,9 +824,9 @@ const AdminLinks = () => {
                             />
                             <div className="absolute right-0 mt-2 w-48 bg-gray-900 border border-white/10 rounded-xl shadow-xl z-20 overflow-hidden animate-fade-in text-left">
                               <a
-                                href={link.originalUrl}
+                                href={sanitizeHref(link.originalUrl)}
                                 target="_blank"
-                                rel="noreferrer"
+                                rel="noopener noreferrer"
                                 className="w-full text-left px-4 py-3 text-sm hover:bg-white/5 flex items-center gap-2 text-gray-300 hover:text-white"
                               >
                                 <ExternalLink size={16} /> Visit Original
@@ -825,7 +834,7 @@ const AdminLinks = () => {
                               <a
                                 href={`/dashboard/analytics/${link.customAlias || link.shortId}`}
                                 target="_blank"
-                                rel="noreferrer"
+                                rel="noopener noreferrer"
                                 className="w-full text-left px-4 py-3 text-sm hover:bg-white/5 flex items-center gap-2 text-gray-300 hover:text-white"
                               >
                                 <BarChart2 size={16} /> View Analytics
@@ -1024,7 +1033,7 @@ const AdminLinks = () => {
                                           <Copy size={12} />
                                         </button>
                                         <a
-                                          href={rule.url}
+                                          href={sanitizeHref(rule.url)}
                                           target="_blank"
                                           rel="noopener noreferrer"
                                           className="p-1.5 hover:bg-cyan-500/20 rounded text-cyan-400 transition-colors"
@@ -1073,7 +1082,7 @@ const AdminLinks = () => {
                                         <Copy size={12} />
                                       </button>
                                       <a
-                                        href={rule.destination}
+                                        href={sanitizeHref(rule.destination)}
                                         target="_blank"
                                         rel="noopener noreferrer"
                                         className="p-1.5 hover:bg-indigo-500/20 rounded text-indigo-400 transition-colors"

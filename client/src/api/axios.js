@@ -33,6 +33,46 @@ const api = axios.create({
 // Flag to prevent multiple refresh attempts
 let isRefreshing = false;
 let failedQueue = [];
+// Single-flight refresh promise shared between the 401 interceptor and AuthContext.checkAuth()
+let activeRefreshPromise = null;
+
+export const refreshSession = () => {
+  if (activeRefreshPromise) {
+    return activeRefreshPromise;
+  }
+  activeRefreshPromise = api.post('/auth/refresh').finally(() => {
+    activeRefreshPromise = null;
+  });
+  return activeRefreshPromise;
+};
+
+const persistBanDetails = (banData) => {
+  try {
+    localStorage.removeItem('ls_auth_user');
+    localStorage.removeItem('ls_auth_cached_at');
+    sessionStorage.setItem('banMessage', banData.message || 'Your account has been suspended.');
+    if (banData.bannedReason) {
+      sessionStorage.setItem('banReason', banData.bannedReason);
+    }
+    if (banData.bannedAt) {
+      sessionStorage.setItem('banBannedAt', banData.bannedAt);
+    }
+    if (banData.bannedUntil) {
+      sessionStorage.setItem('banBannedUntil', banData.bannedUntil);
+    }
+    if (banData.userEmail) {
+      sessionStorage.setItem('banUserEmail', banData.userEmail);
+    }
+    if (banData.appealToken) {
+      sessionStorage.setItem('banAppealToken', banData.appealToken);
+    }
+    if (banData.support) {
+      sessionStorage.setItem('banSupport', JSON.stringify(banData.support));
+    }
+  } catch {
+    /* ignore storage errors */
+  }
+};
 
 const processQueue = (error, token = null) => {
   failedQueue.forEach(prom => {
@@ -45,12 +85,20 @@ const processQueue = (error, token = null) => {
   failedQueue = [];
 };
 
-// Helper to get cookie value by name
+// Helper to get cookie value by name (returns last valid match to handle duplicate apex/subdomain cookies)
 const getCookie = (name) => {
-  const value = `; ${document.cookie}`;
-  const parts = value.split(`; ${name}=`);
-  if (parts.length === 2) return parts.pop().split(';').shift();
-  return null;
+  if (typeof document === 'undefined' || !document.cookie) return null;
+  const cookies = document.cookie.split(';');
+  let match = null;
+  const prefix = `${name}=`;
+  for (const cookie of cookies) {
+    const trimmed = cookie.trim();
+    if (trimmed.startsWith(prefix)) {
+      const value = trimmed.slice(prefix.length);
+      if (value) match = value;
+    }
+  }
+  return match;
 };
 
 // Request interceptor to attach access token and CSRF token
@@ -83,25 +131,7 @@ api.interceptors.response.use(
 
     // Handle 403 Banned User - Immediate logout and redirect
     if (error.response?.status === 403 && error.response?.data?.banned) {
-      // Clear all auth data immediately
-      localStorage.removeItem('ls_auth_user');
-      localStorage.removeItem('ls_auth_cached_at');
-
-      // Store the ban message and details for the suspended page
-      const banData = error.response.data;
-      sessionStorage.setItem('banMessage', banData.message || 'Your account has been suspended.');
-      if (banData.bannedReason) {
-        sessionStorage.setItem('banReason', banData.bannedReason);
-      }
-      if (banData.bannedAt) {
-        sessionStorage.setItem('banBannedAt', banData.bannedAt);
-      }
-      if (banData.bannedUntil) {
-        sessionStorage.setItem('banBannedUntil', banData.bannedUntil);
-      }
-      if (banData.userEmail) {
-        sessionStorage.setItem('banUserEmail', banData.userEmail);
-      }
+      persistBanDetails(error.response.data);
 
       // Redirect to account suspended page
       window.location.href = '/account-suspended';
@@ -137,18 +167,12 @@ api.interceptors.response.use(
       isRefreshing = true;
 
       try {
-        // Call refresh endpoint with POST (cookie is sent automatically)
-        const { data } = await api.post('/auth/refresh');
+        // Reuse single-flight refresh promise shared with AuthContext.checkAuth()
+        const { data } = await refreshSession();
 
         // Check if banned response from refresh endpoint
         if (data.banned) {
-          localStorage.removeItem('ls_auth_user');
-          localStorage.removeItem('ls_auth_cached_at');
-          sessionStorage.setItem('banMessage', data.message || 'Your account has been suspended.');
-          if (data.bannedReason) sessionStorage.setItem('banReason', data.bannedReason);
-          if (data.bannedAt) sessionStorage.setItem('banBannedAt', data.bannedAt);
-          if (data.bannedUntil) sessionStorage.setItem('banBannedUntil', data.bannedUntil);
-          if (data.userEmail) sessionStorage.setItem('banUserEmail', data.userEmail);
+          persistBanDetails(data);
           window.location.href = '/account-suspended';
           return Promise.reject(new Error('Account suspended'));
         }
@@ -161,14 +185,7 @@ api.interceptors.response.use(
       } catch (refreshError) {
         // Check if refresh failed due to ban
         if (refreshError.response?.status === 403 && refreshError.response?.data?.banned) {
-          localStorage.removeItem('ls_auth_user');
-          localStorage.removeItem('ls_auth_cached_at');
-          const banData = refreshError.response.data;
-          sessionStorage.setItem('banMessage', banData.message || 'Your account has been suspended.');
-          if (banData.bannedReason) sessionStorage.setItem('banReason', banData.bannedReason);
-          if (banData.bannedAt) sessionStorage.setItem('banBannedAt', banData.bannedAt);
-          if (banData.bannedUntil) sessionStorage.setItem('banBannedUntil', banData.bannedUntil);
-          if (banData.userEmail) sessionStorage.setItem('banUserEmail', banData.userEmail);
+          persistBanDetails(refreshError.response.data);
           window.location.href = '/account-suspended';
         }
 

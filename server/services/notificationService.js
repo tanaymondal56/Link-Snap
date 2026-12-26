@@ -135,8 +135,8 @@ class NotificationService {
       skip = 0
     } = options;
 
-    // Validate and sanitize input parameters
-    const ALLOWED_SEVERITIES = ['low', 'medium', 'high', 'critical'];
+    // Validate and sanitize input parameters (aligned with AdminNotification schema enum)
+    const ALLOWED_SEVERITIES = ['critical', 'warning', 'info', 'summary'];
 
     const query = {};
 

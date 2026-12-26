@@ -44,16 +44,12 @@ const ForgotPassword = () => {
     try {
       const { data } = await api.post('/auth/forgot-password', { email: email.toLowerCase() });
 
-      // Handle unverified user - redirect to verify OTP
-      if (data.unverified) {
-        showToast.info('Please verify your email first', 'Verification Required');
-        navigate('/verify-otp', { state: { email: data.email } });
-        return;
-      }
-
-      // Success - show success state (use input email, not response)
+      // Success - handle uniform neutral backend response gracefully (prevents email enumeration)
       setIsSuccess(true);
-      showToast.success('Check your email for reset instructions', 'Email Sent');
+      showToast.success(
+        data?.message || 'If an account with that email exists, reset instructions have been sent.',
+        'Check Your Email'
+      );
 
     } catch (error) {
       handleApiError(error, 'Failed to send reset email');

@@ -20,8 +20,8 @@ data:
 
   # ── Cross-Origin Frontend Mode ─────────────────────────────────────────────
   # MUST be "true" because the React SPA is now served from Cloudflare Pages
-  # (a different origin than api.lksnp.qzz.io). This switches cookies to
-  # SameSite=None;Secure so credentialed cross-origin requests work correctly.
+  # (a different origin than api.lksnp.qzz.io). Cookies stay SameSite=Lax
+  # via COOKIE_SAMESITE below because the CF Pages BFF proxies /api same-origin.
   CROSS_ORIGIN_FRONTEND: "true"
 
   ADMIN_ENABLED: "true"
@@ -31,8 +31,8 @@ data:
   # Scope which source IPs may supply cf-connecting-ip. Configured for K3s Flannel pod network (10.42.0.0/16).
   # Enforces least privilege by ignoring loose legacy 10.0.0.0/8 subnets and trusting only cluster pods:
   REAL_IP_TRUSTED_CIDRS: "10.42.0.0/16"
-  # SameSite=None required for cross-origin CF Pages ↔ API credentialed requests
-  COOKIE_SAMESITE: "none"
+  # SameSite=Lax works seamlessly with same-origin CF Pages BFF (/api) while preventing cross-site CSRF
+  COOKIE_SAMESITE: "lax"
   WEBAUTHN_RP_ID: "lksnp.qzz.io"
   WEBAUTHN_RP_NAME: "Link Snap"
   WEBAUTHN_ORIGIN: "https://lksnp.qzz.io"
@@ -43,5 +43,5 @@ data:
   USE_LOCAL_DB: "false"
   LOG_LEVEL: "info"
   K8S_DISABLE_VERSION_SYNC: "true"     # Skip writing package.json on ephemeral container filesystem
-  DISABLE_IN_PROCESS_CRON: "false"     # Set to "true" if relying exclusively on K8s CronJob pods
+  DISABLE_IN_PROCESS_CRON: "true"      # K8s CronJob pods handle scheduled ban/subscription/SafeBrowsing sweeps
   # NOTE: REDIS_URL is set in linksnap-secrets (not here) because it contains credentials.

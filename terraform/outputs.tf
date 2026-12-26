@@ -33,9 +33,9 @@ output "kubeconfig_instructions" {
 2. Wait for K3s to be ready (may take 2-5 mins after first boot):
    kubectl get nodes
 
-3. Retrieve the base64 encoded kubeconfig (replace 127.0.0.1 with the public IP first):
-   sed 's/127.0.0.1/${oci_core_instance.linksnap_frontend_node.public_ip}/g' ~/.kube/config | base64 -w0
+3. Retrieve the raw kubeconfig YAML (CI writes KUBE_CONFIG verbatim without base64 decoding):
+   sed 's/127.0.0.1/${oci_core_instance.linksnap_frontend_node.public_ip}/g' ~/.kube/config
 
-4. Paste the output as the KUBE_CONFIG GitHub Actions secret.
+4. Paste the full YAML output as the KUBE_CONFIG GitHub Actions secret.
 EOF
 }

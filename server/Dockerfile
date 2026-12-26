@@ -39,7 +39,7 @@ COPY --link --from=deps --chown=1000:1000 /app/node_modules ./node_modules
 # Copy server source (only server folder files)
 COPY --link --chown=1000:1000 server/ ./
 
-USER linksnap
+USER 1000:1000
 
 ARG MAX_OLD_SPACE_SIZE=350
 ENV NODE_ENV=production \
@@ -49,7 +49,7 @@ ENV NODE_ENV=production \
 EXPOSE 5000
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
-    CMD wget --no-verbose --tries=1 --spider http://localhost:5000/api/health || exit 1
+    CMD ["wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:5000/api/health"]
 
 ENTRYPOINT ["/sbin/tini", "--"]
 CMD ["node", "index.js"]

@@ -78,8 +78,9 @@ const VerifyEmail = () => {
         }
         
       } catch (error) {
-        // Ignore aborted requests (cleanup from Strict Mode)
+        // Ignore aborted requests (cleanup from Strict Mode or dependency re-run)
         if (error.name === 'CanceledError' || error.code === 'ERR_CANCELED' || abortController.signal.aborted) {
+          isVerifying.current = false;
           return;
         }
         
@@ -115,9 +116,10 @@ const VerifyEmail = () => {
     
     verify();
 
-    // Cleanup: abort request if component unmounts (Strict Mode)
+    // Cleanup: abort request if component unmounts (Strict Mode) and release lock
     return () => {
       abortController.abort();
+      isVerifying.current = false;
     };
   }, [token, navigate, refreshUser]);
 

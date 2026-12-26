@@ -25,6 +25,7 @@ import { useShare } from '../hooks/useShare';
 import api from '../api/axios';
 import { useQrWorker } from '../hooks/useQrWorker';
 import { exportQrCode } from '../utils/qrExport';
+import { sanitizeHref } from '../utils/urlHelper';
 
 // Theme configurations with modern gradients
 const THEMES = {
@@ -108,43 +109,64 @@ const SOCIAL_ICONS = {
 const getSocialLink = (platform, value) => {
   if (!value) return null;
   const cleanValue = value.trim();
+  if (!cleanValue) return null;
+  let rawUrl;
 
   switch (platform) {
     case 'twitter':
-      return cleanValue.startsWith('http')
+      rawUrl = cleanValue.startsWith('http')
         ? cleanValue
         : `https://twitter.com/${cleanValue.replace(/^@/, '')}`;
+      break;
     case 'instagram':
-      return cleanValue.startsWith('http')
+      rawUrl = cleanValue.startsWith('http')
         ? cleanValue
         : `https://instagram.com/${cleanValue.replace(/^@/, '')}`;
+      break;
     case 'linkedin': {
-      if (cleanValue.startsWith('http')) return cleanValue;
-      const linkedinHandle = cleanValue.replace(/^\/?(?:in\/)?/, '');
-      return `https://linkedin.com/in/${linkedinHandle}`;
+      if (cleanValue.startsWith('http')) {
+        rawUrl = cleanValue;
+      } else {
+        const linkedinHandle = cleanValue.replace(/^\/?(?:in\/)?/, '');
+        rawUrl = `https://linkedin.com/in/${linkedinHandle}`;
+      }
+      break;
     }
     case 'youtube':
-      if (cleanValue.startsWith('http')) return cleanValue;
-      return `https://youtube.com/@${cleanValue.replace(/^@/, '')}`;
+      rawUrl = cleanValue.startsWith('http')
+        ? cleanValue
+        : `https://youtube.com/@${cleanValue.replace(/^@/, '')}`;
+      break;
     case 'github':
-      return cleanValue.startsWith('http')
+      rawUrl = cleanValue.startsWith('http')
         ? cleanValue
         : `https://github.com/${cleanValue.replace(/^@/, '')}`;
+      break;
     case 'tiktok':
-      if (cleanValue.startsWith('http')) return cleanValue;
-      return `https://tiktok.com/@${cleanValue.replace(/^@/, '')}`;
+      rawUrl = cleanValue.startsWith('http')
+        ? cleanValue
+        : `https://tiktok.com/@${cleanValue.replace(/^@/, '')}`;
+      break;
     case 'discord':
       if (cleanValue.startsWith('http') || cleanValue.startsWith('discord.gg')) {
-        return cleanValue.startsWith('http') ? cleanValue : `https://${cleanValue}`;
+        rawUrl = cleanValue.startsWith('http') ? cleanValue : `https://${cleanValue}`;
+      } else {
+        rawUrl = `https://discord.gg/${cleanValue}`;
       }
-      return `https://discord.gg/${cleanValue}`;
+      break;
     case 'email':
-      return cleanValue.startsWith('mailto:') ? cleanValue : `mailto:${cleanValue}`;
+      rawUrl = cleanValue.startsWith('mailto:') ? cleanValue : `mailto:${cleanValue}`;
+      break;
     case 'website':
-      return cleanValue.startsWith('http') ? cleanValue : `https://${cleanValue}`;
+      rawUrl = cleanValue.startsWith('http') ? cleanValue : `https://${cleanValue}`;
+      break;
     default:
-      return cleanValue;
+      rawUrl = cleanValue;
+      break;
   }
+
+  const safeUrl = sanitizeHref(rawUrl);
+  return safeUrl === '#' ? null : safeUrl;
 };
 
 // Helper to mask raw URLs in titles
@@ -277,13 +299,21 @@ export default function PublicProfile() {
   const shortDomain = window.location.hostname;
 
   useEffect(() => {
+    const controller = new AbortController();
     const fetchProfile = async () => {
       try {
         setLoading(true);
-        const cleanUsername = username.replace('@', '').toLowerCase();
-        const { data } = await api.get(`/bio/${cleanUsername}`);
+        setError(null);
+        setAvatarError(false);
+        const cleanUsername = (username || '').replace('@', '').toLowerCase();
+        const { data } = await api.get(`/bio/${cleanUsername}`, {
+          signal: controller.signal,
+        });
         setProfile(data);
       } catch (err) {
+        if (err.name === 'CanceledError' || err.code === 'ERR_CANCELED' || controller.signal.aborted) {
+          return;
+        }
         console.error('Error fetching bio profile:', err);
         if (err.response?.status === 404) {
           setError('Profile not found');
@@ -291,11 +321,14 @@ export default function PublicProfile() {
           setError('Failed to load profile');
         }
       } finally {
-        setLoading(false);
+        if (!controller.signal.aborted) {
+          setLoading(false);
+        }
       }
     };
 
     fetchProfile();
+    return () => controller.abort();
   }, [username]);
 
   // Handle escape key to close QR modal
@@ -478,7 +511,9 @@ export default function PublicProfile() {
                   <img
                     src={profile.avatar}
                     alt={displayName}
-                    loading="lazy"
+                    width={112}
+                    height={112}
+                    fetchPriority="high"
                     decoding="async"
                     className="relative w-28 h-28 rounded-full object-cover ring-4 ring-white/10"
                     onError={() => setAvatarError(true)}
@@ -548,7 +583,7 @@ export default function PublicProfile() {
                   return (
                     <a
                       key={platform}
-                      href={link}
+                      href={sanitizeHref(link)}
                       target="_blank"
                       rel="noopener noreferrer"
                       className={`p-3 rounded-xl ${theme.card} border transition-all hover:scale-110 active:scale-95 ${theme.text}`}

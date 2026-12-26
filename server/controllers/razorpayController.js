@@ -3,6 +3,7 @@ import { getEffectiveTier } from '../services/subscriptionService.js';
 import SubscriptionAuditLog from '../models/SubscriptionAuditLog.js';
 import logger from '../utils/logger.js';
 import { invalidateUserAnalyticsCache } from './analyticsController.js';
+import { invalidateSubscriptionCache } from '../services/cacheService.js';
 import { redisDel } from '../config/redis.js';
 import {
   createRazorpayOrder,
@@ -120,13 +121,13 @@ export const verifyPayment = async (req, res) => {
       return res.status(400).json({ message: 'Invalid payment signature' });
     }
 
-    // 3. Fetch trusted metadata from Razorpay (never trust client-sent tier)
-    let tier, interval, userId;
+    // 3. Fetch trusted metadata & payment state from Razorpay (never trust client-sent tier or status)
+    let tier, interval, userId, orderDetails, subDetails;
     if (isSubscription) {
-      const subDetails = await razorpay.subscriptions.fetch(razorpay_subscription_id);
+      subDetails = await razorpay.subscriptions.fetch(razorpay_subscription_id);
       ({ tier, interval, userId } = subDetails.notes || {});
     } else {
-      const orderDetails = await razorpay.orders.fetch(razorpay_order_id);
+      orderDetails = await razorpay.orders.fetch(razorpay_order_id);
       ({ tier, interval, userId } = orderDetails.notes || {});
     }
 
@@ -135,10 +136,79 @@ export const verifyPayment = async (req, res) => {
       return res.status(400).json({ message: 'Invalid payment metadata' });
     }
 
+    // Ownership check: prevent cross-user IDOR by ensuring order/subscription belongs to the authenticated user
+    if (!req.user || String(userId) !== req.user._id.toString()) {
+      logger.warn(`[Razorpay] Ownership mismatch: payment ${targetId} belongs to ${userId}, attempted by ${req.user?._id}`);
+      return res.status(403).json({ message: 'Payment does not belong to the authenticated user' });
+    }
+
     // Validate tier + interval against authoritative pricing map (defense-in-depth)
-    if (!RAZORPAY_PRICING[tier]?.[interval]) {
+    const expectedPricing = RAZORPAY_PRICING[tier]?.[interval];
+    if (!expectedPricing) {
       logger.error(`[Razorpay] Invalid tier/interval in notes: ${tier}/${interval}`);
       return res.status(400).json({ message: 'Invalid tier or interval in payment metadata' });
+    }
+
+    // Verify authoritative payment state, amount & currency (supports Indian INR, UPI Autopay / e-Mandate, and international/DCC currencies)
+    const paymentDetails = await razorpay.payments.fetch(razorpay_payment_id);
+    const isValidOrderPayment =
+      !isSubscription &&
+      Boolean(paymentDetails) &&
+      (paymentDetails.status === 'captured' || orderDetails?.status === 'paid');
+    const isSubscriptionMandateAuth =
+      isSubscription &&
+      paymentDetails?.status === 'authorized' &&
+      ['authenticated', 'active'].includes(subDetails?.status);
+    const isValidSubscriptionPayment =
+      isSubscription &&
+      Boolean(paymentDetails) &&
+      (paymentDetails.status === 'captured' || isSubscriptionMandateAuth);
+
+    if (!isValidOrderPayment && !isValidSubscriptionPayment) {
+      logger.warn(
+        `[Razorpay] Payment ${razorpay_payment_id} not in valid state (paymentStatus=${paymentDetails?.status}, orderStatus=${orderDetails?.status}, subStatus=${subDetails?.status})`
+      );
+      return res.status(400).json({ message: 'Payment has not been captured yet' });
+    }
+
+    if (!isSubscription) {
+      if (paymentDetails.order_id && paymentDetails.order_id !== razorpay_order_id) {
+        logger.warn(`[Razorpay] Payment ${razorpay_payment_id} order_id mismatch (${paymentDetails.order_id} != ${razorpay_order_id})`);
+        return res.status(400).json({ message: 'Payment does not match order' });
+      }
+      // Support direct currency match (INR or international USD/EUR/etc.) AND Razorpay DCC (base_amount/base_currency)
+      const directMatch =
+        paymentDetails.amount === orderDetails.amount &&
+        paymentDetails.currency === orderDetails.currency;
+      const dccMatch =
+        paymentDetails.base_amount != null &&
+        paymentDetails.base_amount === orderDetails.amount &&
+        paymentDetails.base_currency === orderDetails.currency;
+      if (!directMatch && !dccMatch) {
+        logger.warn(
+          `[Razorpay] Amount/currency mismatch for order ${razorpay_order_id}: expected ${orderDetails.amount} ${orderDetails.currency}, got ${paymentDetails.amount} ${paymentDetails.currency} (base: ${paymentDetails.base_amount} ${paymentDetails.base_currency})`
+        );
+        return res.status(400).json({ message: 'Payment amount or currency mismatch' });
+      }
+    } else {
+      if (['cancelled', 'halted', 'expired'].includes(subDetails?.status)) {
+        logger.warn(`[Razorpay] Subscription ${razorpay_subscription_id} is in terminal status: ${subDetails.status}`);
+        return res.status(400).json({ message: 'Subscription is not active' });
+      }
+      // Skip strict full-price check for small UPI Autopay / card e-Mandate auth charges (authorized & auto-refunded)
+      if (!isSubscriptionMandateAuth) {
+        const paidCurrency = paymentDetails.base_currency || paymentDetails.currency;
+        const paidAmount = paymentDetails.base_amount ?? paymentDetails.amount;
+        if (paidCurrency === expectedPricing.currency && paidAmount !== expectedPricing.amount) {
+          logger.warn(
+            `[Razorpay] Subscription payment amount mismatch for ${razorpay_subscription_id}: expected ${expectedPricing.amount} ${expectedPricing.currency}, got ${paidAmount} ${paidCurrency}`
+          );
+          return res.status(400).json({ message: 'Subscription payment amount mismatch' });
+        }
+        if (!paidAmount || paidAmount <= 0) {
+          return res.status(400).json({ message: 'Invalid subscription payment amount' });
+        }
+      }
     }
 
     // 4. Atomic upgrade with idempotency guard
@@ -198,9 +268,12 @@ export const verifyPayment = async (req, res) => {
       return res.json({ success: true, message: 'Payment already verified' });
     }
 
-    // 5. Invalidate analytics and user cache if tier changed
-    await invalidateUserAnalyticsCache(userId);
-    await redisDel(`ls:user:${userId}`);
+    // 5. Invalidate analytics, user, usage, and subscription caches immediately
+    await Promise.all([
+      invalidateUserAnalyticsCache(userId),
+      invalidateSubscriptionCache(userId),
+      redisDel(`ls:user:${userId}`, `ls:usage:${userId}`),
+    ]);
 
     // 6. Write audit log
     await SubscriptionAuditLog.create({

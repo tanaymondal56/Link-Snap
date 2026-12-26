@@ -94,27 +94,27 @@ const PrivacyPage = lazyRetry(() => import('./pages/legal/PrivacyPage'));
 const CookiePage = lazyRetry(() => import('./pages/legal/CookiePage'));
 
 // Easter Egg Pages
-const CreditsPage = lazy(() =>
+const CreditsPage = lazyRetry(() =>
   import('./pages/EasterEggPages').then((m) => ({ default: m.CreditsPage }))
 );
-const TimelinePage = lazy(() =>
+const TimelinePage = lazyRetry(() =>
   import('./pages/EasterEggPages').then((m) => ({ default: m.TimelinePage }))
 );
-const ThanksPage = lazy(() =>
+const ThanksPage = lazyRetry(() =>
   import('./pages/EasterEggPages').then((m) => ({ default: m.ThanksPage }))
 );
-const DevNullPage = lazy(() =>
+const DevNullPage = lazyRetry(() =>
   import('./pages/EasterEggPages').then((m) => ({ default: m.DevNullPage }))
 );
-const Funny404Page = lazy(() =>
+const Funny404Page = lazyRetry(() =>
   import('./pages/EasterEggPages').then((m) => ({ default: m.Funny404Page }))
 );
-const TeapotPage = lazy(() =>
+const TeapotPage = lazyRetry(() =>
   import('./pages/EasterEggPages').then((m) => ({ default: m.TeapotPage }))
 );
 
 // Link-in-Bio Public Profile
-const PublicProfile = lazy(() => import('./pages/PublicProfile'));
+const PublicProfile = lazyRetry(() => import('./pages/PublicProfile'));
 
 import { GlobalLoadingFallback as LoadingFallback } from './components/ui/LoadingSpinner';
 
@@ -158,11 +158,11 @@ const AuthRedirect = ({ tab }) => {
 
 // Component to register global toast handlers
 const ToastRegistrar = () => {
-  const { addToast, removeToast } = useToast();
+  const { addToast, removeToast, dismissAll } = useToast();
 
   useEffect(() => {
-    registerToastHandler(addToast, removeToast);
-  }, [addToast, removeToast]);
+    registerToastHandler(addToast, removeToast, dismissAll);
+  }, [addToast, removeToast, dismissAll]);
 
   return null;
 };
