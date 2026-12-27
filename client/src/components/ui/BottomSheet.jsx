@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
+import useScrollLock from '../../hooks/useScrollLock';
 
 /**
  * Bottom Sheet Modal Component
@@ -79,27 +80,8 @@ const BottomSheet = ({
     prevIsOpenRef.current = isOpen;
   }, [isOpen, snapPoints]);
 
-  // Prevent body scroll when open and disable PullToRefresh
-  useEffect(() => {
-    if (isOpen) {
-      document.body.setAttribute('data-modal-open', 'true');
-      document.body.style.overflow = 'hidden';
-    } else {
-      // Check if any other modals are still open
-      const otherModals = document.querySelectorAll('[data-modal-content]');
-      if (otherModals.length <= 1) {
-        document.body.removeAttribute('data-modal-open');
-      }
-      document.body.style.overflow = '';
-    }
-    return () => {
-      const otherModals = document.querySelectorAll('[data-modal-content]');
-      if (otherModals.length <= 1) {
-        document.body.removeAttribute('data-modal-open');
-      }
-      document.body.style.overflow = '';
-    };
-  }, [isOpen]);
+  // Reference-counted body scroll lock (prevents background scroll & disables PullToRefresh)
+  useScrollLock(isOpen);
 
   if (!isOpen) return null;
 

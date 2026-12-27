@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, lazy, Suspense } from 'react';
 import { Link, Outlet, useLocation, useNavigate } from 'react-router';
 import { useAuth } from '../context/AuthContext';
+import useScrollLock from '../hooks/useScrollLock';
 import {
   LayoutDashboard,
   Link as LinkIcon,
@@ -50,6 +51,9 @@ const DashboardLayout = () => {
   const adminTriggerTimer = useRef(null); // For hidden admin recovery trigger
   const prevTierRef = useRef(null); // Track previous tier for upgrade celebration
   const userCardRef = useRef(null); // Ref for upgrade glow animation target
+
+  // Prevent background scrolling on mobile when sidebar drawer is open
+  useScrollLock(isSidebarOpen);
 
   // Set meta robots to noindex for dashboard pages (SEO)
   useEffect(() => {
@@ -152,11 +156,11 @@ const DashboardLayout = () => {
   }
 
   return (
-    <div className="h-screen bg-gray-950 text-white flex font-sans overflow-hidden" style={{ '--tw-selection': 'var(--selection)' }}>
+    <div className="h-dvh bg-gray-950 text-white flex font-sans overflow-hidden" style={{ '--tw-selection': 'var(--selection)' }}>
       {/* Mobile Sidebar Overlay */}
       {isSidebarOpen && (
         <div
-          className="fixed inset-0 bg-black/60 backdrop-blur-sm z-40 lg:hidden"
+          className="fixed inset-0 bg-black/75 sm:bg-black/60 sm:backdrop-blur-sm z-40 lg:hidden touch-none"
           onClick={() => setIsSidebarOpen(false)}
         />
       )}
@@ -446,7 +450,7 @@ const DashboardLayout = () => {
         </header>
 
         {/* Scrollable Content Area */}
-        <main id="main-content" className="flex-1 overflow-y-auto p-4 lg:p-8">
+        <main id="main-content" className="flex-1 overflow-y-auto overscroll-contain p-4 pb-24 lg:p-8">
           <LazyPullToRefresh onRefresh={() => window.location.reload()}>
             <div className="max-w-6xl mx-auto min-h-[calc(100vh-8rem)] animate-fade-in">
               <Outlet context={{ onLinkCreated: handleLinkCreated }} />

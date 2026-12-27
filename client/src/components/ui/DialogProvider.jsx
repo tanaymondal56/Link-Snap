@@ -1,5 +1,6 @@
 import { useState, useCallback, createContext, useContext, useEffect, useRef } from 'react';
 import { X, MessageSquare, AlertTriangle, Info, CheckCircle, XCircle } from 'lucide-react';
+import AppDialog from './AppDialog';
 
 // Context for the prompt/alert dialog
 const DialogContext = createContext(null);
@@ -65,21 +66,6 @@ const DialogComponent = ({ isOpen, onClose, onSubmit, config }) => {
     }
   }, [isOpen, config.defaultValue]);
 
-  // Handle escape key
-  useEffect(() => {
-    const handleEscape = (e) => {
-      if (e.key === 'Escape') {
-        onClose();
-      }
-    };
-    if (isOpen) {
-      document.addEventListener('keydown', handleEscape);
-    }
-    return () => document.removeEventListener('keydown', handleEscape);
-  }, [isOpen, onClose]);
-
-  if (!isOpen) return null;
-
   const variant = variants[config.variant] || variants.default;
   const IconComponent = config.icon || variant.icon;
   const isPrompt = config.type === 'prompt';
@@ -95,31 +81,32 @@ const DialogComponent = ({ isOpen, onClose, onSubmit, config }) => {
   };
 
   return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">
-      {/* Backdrop */}
-      <div
-        className="absolute inset-0 bg-black/70 backdrop-blur-sm animate-fade-in"
-        onClick={onClose}
-      />
-
+    <AppDialog
+      isOpen={isOpen}
+      onClose={onClose}
+      titleId="dialog-provider-title"
+      maxWidthClass="max-w-md"
+    >
       {/* Dialog */}
       <div
         data-modal-content
-        className={`relative w-[95%] max-w-md bg-gray-900/95 border border-gray-700/50 rounded-2xl shadow-2xl ${variant.borderGlow} animate-modal-in overflow-hidden flex flex-col max-h-[95dvh] overscroll-contain`}
+        className={`relative w-full bg-gray-900/95 border border-gray-700/50 rounded-2xl shadow-2xl ${variant.borderGlow} overflow-hidden flex flex-col max-h-[90dvh] overscroll-contain`}
       >
         {/* Gradient top border */}
         <div className={`absolute top-0 left-0 right-0 h-1 bg-gradient-to-r ${variant.buttonBg}`} />
 
         {/* Close button */}
         <button
+          type="button"
           onClick={onClose}
+          aria-label="Close"
           className="absolute top-4 right-4 p-1.5 hover:bg-gray-700/50 rounded-lg text-gray-400 hover:text-white transition-colors"
         >
           <X className="w-5 h-5" />
         </button>
 
         {/* Content */}
-        <form onSubmit={handleSubmit} className="p-6 pt-8 overflow-y-auto custom-scrollbar">
+        <form onSubmit={handleSubmit} className="p-6 pt-8 overflow-y-auto custom-scrollbar min-h-0 flex-1">
           {/* Icon */}
           <div className="flex justify-center mb-5">
             <div className={`p-4 ${variant.iconBg} rounded-2xl ring-4 ring-gray-800`}>
@@ -128,7 +115,7 @@ const DialogComponent = ({ isOpen, onClose, onSubmit, config }) => {
           </div>
 
           {/* Title */}
-          <h3 className="text-xl font-bold text-white text-center mb-2">
+          <h3 id="dialog-provider-title" className="text-xl font-bold text-white text-center mb-2">
             {config.title || (isPrompt ? 'Enter Value' : 'Notice')}
           </h3>
 
@@ -186,7 +173,7 @@ const DialogComponent = ({ isOpen, onClose, onSubmit, config }) => {
           </div>
         </form>
       </div>
-    </div>
+    </AppDialog>
   );
 };
 

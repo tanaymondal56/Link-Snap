@@ -19,6 +19,7 @@ const PullToRefresh = ({ children, onRefresh, disabled = false }) => {
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [isPulling, setIsPulling] = useState(false);
   const startYRef = useRef(0);
+  const startXRef = useRef(0);
   const isPullingRef = useRef(false);
   const isAtTopOnStartRef = useRef(false); // Track if was at top when touch started
   const [isPWA, setIsPWA] = useState(false);
@@ -27,6 +28,7 @@ const PullToRefresh = ({ children, onRefresh, disabled = false }) => {
   const THRESHOLD = 70;
   const MAX_PULL = 100;
   const RESISTANCE = 0.4;
+  const PULL_ACTIVATION_PX = 14; // Dead-zone so micro-jitter / normal scrolling never shakes the page
 
   // Detect if running as PWA standalone
   useEffect(() => {
@@ -37,9 +39,12 @@ const PullToRefresh = ({ children, onRefresh, disabled = false }) => {
     setIsPWA(isStandalone);
   }, []);
 
-  // Check if modal is open
+  // Check if modal or native dialog is open
   const isModalOpen = useCallback(() => {
-    return document.body.hasAttribute('data-modal-open');
+    return (
+      document.body.hasAttribute('data-modal-open') ||
+      Boolean(document.querySelector('dialog[open]'))
+    );
   }, []);
 
   // Find the scrollable parent container
@@ -87,10 +92,15 @@ const PullToRefresh = ({ children, onRefresh, disabled = false }) => {
       // Check if modal is open
       if (isModalOpen()) return;
 
-      // Check if touch originated from within a modal
+      // Check if touch originated from within a modal or horizontally scrollable / form control
       const target = e.target;
-      const isInsideModal = target.closest('[data-modal-content]');
-      if (isInsideModal) return;
+      if (
+        target?.closest?.(
+          '[data-modal-content], dialog[open], input, textarea, select, .overflow-x-auto, table'
+        )
+      ) {
+        return;
+      }
 
       // Must be at top when touch starts
       if (!isAtTop()) {
@@ -100,6 +110,7 @@ const PullToRefresh = ({ children, onRefresh, disabled = false }) => {
 
       isAtTopOnStartRef.current = true;
       startYRef.current = e.touches[0].clientY;
+      startXRef.current = e.touches[0].clientX;
       isPullingRef.current = true;
       setIsPulling(true);
     },
@@ -135,19 +146,29 @@ const PullToRefresh = ({ children, onRefresh, disabled = false }) => {
       }
 
       const currentY = e.touches[0].clientY;
+      const currentX = e.touches[0].clientX;
       const deltaY = currentY - startYRef.current;
+      const deltaX = currentX - startXRef.current;
 
-      if (deltaY > 0) {
+      // Cancel pull-to-refresh on horizontal swipes (e.g., tabs, tables, carousels)
+      if (Math.abs(deltaX) > Math.abs(deltaY) && Math.abs(deltaX) > 8) {
+        isPullingRef.current = false;
+        setIsPulling(false);
+        if (rafRef.current) cancelAnimationFrame(rafRef.current);
+        setPullDistance(0);
+        return;
+      }
+
+      if (deltaY > PULL_ACTIVATION_PX) {
+        const effectiveDelta = deltaY - PULL_ACTIVATION_PX;
         // Use requestAnimationFrame for smoother updates
         if (rafRef.current) cancelAnimationFrame(rafRef.current);
         rafRef.current = requestAnimationFrame(() => {
-          const pull = Math.min(MAX_PULL, deltaY * RESISTANCE);
+          const pull = Math.min(MAX_PULL, effectiveDelta * RESISTANCE);
           setPullDistance(pull);
         });
 
-        if (deltaY > 10) {
-          e.preventDefault();
-        }
+        e.preventDefault();
       } else {
         if (rafRef.current) cancelAnimationFrame(rafRef.current);
         setPullDistance(0);
@@ -211,11 +232,12 @@ const PullToRefresh = ({ children, onRefresh, disabled = false }) => {
   }
 
   const progress = Math.min(1, pullDistance / THRESHOLD);
+  const isTransformed = isRefreshing || pullDistance > 0;
 
   return (
     <div
       ref={containerRef}
-      className="relative touch-pan-x"
+      className="relative"
       onTouchStart={handleTouchStart}
       onTouchMove={handleTouchMove}
       onTouchEnd={handleTouchEnd}
@@ -223,7 +245,7 @@ const PullToRefresh = ({ children, onRefresh, disabled = false }) => {
     >
       {/* Pull indicator */}
       <div
-        className="fixed left-1/2 z-[9999] pointer-events-none will-change-transform will-change-opacity"
+        className="fixed left-1/2 z-[9999] pointer-events-none"
         style={{
           top: 16,
           transform: 'translateX(-50%)',
@@ -232,14 +254,14 @@ const PullToRefresh = ({ children, onRefresh, disabled = false }) => {
         }}
       >
         <div
-          className={`flex items-center justify-center w-10 h-10 bg-gray-900/95 backdrop-blur-sm rounded-full shadow-lg border border-gray-700/50 will-change-transform ${
+          className={`flex items-center justify-center w-10 h-10 bg-gray-900/95 sm:backdrop-blur-sm rounded-full shadow-lg border border-gray-700/50 ${
             isRefreshing ? 'animate-spin' : ''
           }`}
           style={{
             transform: isRefreshing
               ? 'none'
               : `rotate(${progress * 180}deg) scale(${0.8 + progress * 0.2})`,
-            transition: isPulling ? 'none' : 'transform 0.25s cubic-bezier(0.34, 1.56, 0.64, 1)',
+            transition: isPulling ? 'none' : 'transform 0.2s cubic-bezier(0.22, 1, 0.36, 1)',
           }}
         >
           <RefreshCw
@@ -250,13 +272,17 @@ const PullToRefresh = ({ children, onRefresh, disabled = false }) => {
         </div>
       </div>
 
-      {/* Content */}
+      {/* Content — avoid setting transform/will-change at rest so sticky/fixed children never jitter */}
       <div
-        className="will-change-transform"
-        style={{
-          transform: `translateY(${isRefreshing ? 48 : pullDistance * 0.5}px)`,
-          transition: isPulling ? 'none' : 'transform 0.25s cubic-bezier(0.34, 1.56, 0.64, 1)',
-        }}
+        style={
+          isTransformed
+            ? {
+                transform: `translateY(${isRefreshing ? 48 : pullDistance * 0.5}px)`,
+                transition: isPulling ? 'none' : 'transform 0.22s cubic-bezier(0.22, 1, 0.36, 1)',
+                willChange: 'transform',
+              }
+            : undefined
+        }
       >
         {children}
       </div>

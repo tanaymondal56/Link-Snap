@@ -66,7 +66,7 @@ const ForgotPassword = () => {
         <div className="absolute top-[40%] -left-[10%] w-[50vw] h-[50vw] bg-blue-500/10 rounded-full blur-[100px]" />
       </div>
 
-      <div className="relative w-full max-w-md bg-white/5 backdrop-blur-2xl border border-white/10 rounded-3xl p-8 shadow-2xl">
+      <div className="relative w-full max-w-md bg-gray-900/95 sm:bg-white/5 sm:backdrop-blur-2xl border border-white/10 rounded-3xl p-8 shadow-2xl">
         {!isSuccess ? (
           <>
             <div className="text-center mb-8">

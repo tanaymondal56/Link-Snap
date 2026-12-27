@@ -26,6 +26,7 @@ import { useQrWorker } from '../hooks/useQrWorker';
 import { exportQrCode } from '../utils/qrExport';
 import { sanitizeHref } from '../utils/urlHelper';
 import { PublicProfileSkeleton } from '../components/ui/Skeletons';
+import useScrollLock from '../hooks/useScrollLock';
 
 // Theme configurations with modern gradients
 const THEMES = {
@@ -292,6 +293,7 @@ export default function PublicProfile() {
   const [showQR, setShowQR] = useState(false);
   const [linkQR, setLinkQR] = useState(null); // For per-link QR modal
   const [avatarError, setAvatarError] = useState(false);
+  useScrollLock(Boolean(showQR || linkQR));
   const { exportToPng } = useQrWorker();
   const { share } = useShare();
 
@@ -677,11 +679,12 @@ export default function PublicProfile() {
         {/* QR Modal */}
         {showQR && (
           <div
-            className="fixed inset-0 bg-black/80 backdrop-blur-sm flex items-center justify-center z-50 p-4"
+            className="fixed inset-0 bg-black/85 sm:bg-black/80 sm:backdrop-blur-sm flex items-center justify-center z-50 p-4 touch-none"
             onClick={() => setShowQR(false)}
           >
             <div
-              className={`${theme.card} border rounded-3xl p-8 max-w-sm w-full relative`}
+              data-modal-content
+              className={`${theme.card} bg-gray-900/95 sm:bg-transparent border rounded-3xl p-6 sm:p-8 max-w-sm w-full relative max-h-[90dvh] overflow-y-auto overscroll-contain`}
               onClick={(e) => e.stopPropagation()}
             >
               <button
@@ -727,11 +730,12 @@ export default function PublicProfile() {
         {/* Link QR Modal */}
         {linkQR && (
           <div
-            className="fixed inset-0 bg-black/80 backdrop-blur-sm flex items-center justify-center z-50 p-4"
+            className="fixed inset-0 bg-black/85 sm:bg-black/80 sm:backdrop-blur-sm flex items-center justify-center z-50 p-4 touch-none"
             onClick={() => setLinkQR(null)}
           >
             <div
-              className={`${theme.card} border rounded-3xl p-8 max-w-sm w-full relative`}
+              data-modal-content
+              className={`${theme.card} bg-gray-900/95 sm:bg-transparent border rounded-3xl p-6 sm:p-8 max-w-sm w-full relative max-h-[90dvh] overflow-y-auto overscroll-contain`}
               onClick={(e) => e.stopPropagation()}
             >
               <button

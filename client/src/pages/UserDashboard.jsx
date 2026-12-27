@@ -1944,14 +1944,18 @@ const UserDashboard = () => {
       {/* QR Code Modal - Branded with Link Info */}
       {qrModalLink &&
         createPortal(
-          <div className="fixed inset-0 z-[1000] flex items-center justify-center p-4 backdrop-blur-sm bg-gray-900/80">
+          <div
+            className="fixed inset-0 z-[1000] flex items-center justify-center p-4 bg-gray-950/85 sm:bg-gray-900/80 sm:backdrop-blur-sm touch-none"
+            onClick={() => setQrModalLink(null)}
+          >
             {/* Modal */}
             <div
-              className="relative w-full max-w-lg bg-gray-900 border border-gray-800 rounded-2xl shadow-2xl animate-modal-in overflow-hidden"
+              data-modal-content
+              className="relative w-full max-w-lg bg-gray-900 border border-gray-800 rounded-2xl shadow-2xl animate-modal-in overflow-hidden flex flex-col max-h-[90dvh] overscroll-contain"
               onClick={(e) => e.stopPropagation()}
             >
               {/* Branded Header */}
-              <div className="relative overflow-hidden bg-gradient-to-br from-green-500/20 via-emerald-500/10 to-transparent p-5 border-b border-gray-800">
+              <div className="relative overflow-hidden bg-gradient-to-br from-green-500/20 via-emerald-500/10 to-transparent p-5 border-b border-gray-800 shrink-0">
                 <div className="flex items-start justify-between">
                   <div className="flex items-center gap-3">
                     <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-green-500 to-emerald-600 flex items-center justify-center shadow-lg shadow-green-500/20">
@@ -1966,6 +1970,7 @@ const UserDashboard = () => {
                   </div>
                   <button
                     onClick={() => setQrModalLink(null)}
+                    aria-label="Close QR modal"
                     className="p-2 text-gray-400 hover:text-white bg-gray-800/50 hover:bg-gray-800 rounded-full transition-colors"
                   >
                     <X size={18} />
@@ -1974,7 +1979,7 @@ const UserDashboard = () => {
               </div>
 
               {/* Content */}
-              <div className="p-5 space-y-5 max-h-[70vh] overflow-y-auto custom-scrollbar">
+              <div className="p-5 space-y-5 flex-1 min-h-0 overflow-y-auto overscroll-contain custom-scrollbar">
                 {/* Primary QR - Custom Alias or Short ID */}
                 <div className="bg-gradient-to-br from-purple-500/5 to-blue-500/5 rounded-xl p-4 border border-purple-500/20">
                   <div className="flex items-center justify-between mb-3">

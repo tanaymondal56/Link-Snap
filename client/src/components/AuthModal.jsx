@@ -17,6 +17,7 @@ import {
 import { useAuth } from '../context/AuthContext';
 import showToast from '../utils/toastUtils';
 import api from '../api/axios';
+import useScrollLock from '../hooks/useScrollLock';
 
 const AuthModal = ({ isOpen, onClose, defaultTab = 'login', onSuccess }) => {
   const [activeTab, setActiveTab] = useState(defaultTab);
@@ -38,6 +39,8 @@ const AuthModal = ({ isOpen, onClose, defaultTab = 'login', onSuccess }) => {
   const mountTsRef = useRef(0);
   const { user, login, register } = useAuth();
   const navigate = useNavigate();
+
+  useScrollLock(isOpen);
 
   // Guard: Automatically close the modal if the user is already authenticated.
   // This prevents malicious actors from triggering the modal when a session is active.
@@ -319,10 +322,10 @@ const AuthModal = ({ isOpen, onClose, defaultTab = 'login', onSuccess }) => {
         data-modal-content
         className="relative w-full max-w-md animate-modal-in flex flex-col max-h-[92dvh] overscroll-contain"
       >
-        {/* Gradient border effect */}
-        <div className="absolute -inset-0.5 bg-gradient-to-r from-blue-500 via-purple-500 to-pink-500 rounded-2xl opacity-75 blur-sm" />
+        {/* Gradient border effect (hidden on mobile to prevent blur seam artifacts) */}
+        <div className="hidden sm:block absolute -inset-0.5 bg-gradient-to-r from-blue-500 via-purple-500 to-pink-500 rounded-2xl opacity-75 blur-sm" />
 
-        <div className="relative bg-gray-900 rounded-2xl border border-gray-800 shadow-2xl overflow-hidden flex flex-col max-h-full">
+        <div className="relative bg-gray-900 rounded-2xl border border-gray-800 shadow-2xl overflow-hidden flex flex-col max-h-full min-h-0">
           {/* Close button */}
           <button
             onClick={onClose}

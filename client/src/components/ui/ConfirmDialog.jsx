@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, useCallback } from 'react';
 import { AlertTriangle, Trash2, Ban, Shield, ShieldAlert, X, CheckCircle } from 'lucide-react';
 import { ConfirmContext } from '../../context/ConfirmContext';
+import useScrollLock from '../../hooks/useScrollLock';
 
 // Different dialog variants with their styles
 const variants = {
@@ -81,6 +82,8 @@ export const ConfirmDialog = ({
   const activeVariant = variants[finalVariant] || variants.danger;
   const IconComponent = config.icon || activeVariant.icon;
 
+  useScrollLock(isOpen);
+
   useEffect(() => {
     const dlg = dialogRef.current;
     if (!dlg) return;
@@ -148,7 +151,7 @@ export const ConfirmDialog = ({
     >
       <div
         data-modal-content
-        className="relative bg-gray-900/70 backdrop-blur-2xl border border-white/10 rounded-3xl shadow-[0_0_50px_-12px_rgba(0,0,0,0.5)] overflow-hidden flex flex-col max-h-[90dvh] overscroll-contain"
+        className="relative bg-gray-900/95 sm:bg-gray-900/90 sm:backdrop-blur-xl border border-white/10 rounded-3xl shadow-[0_0_50px_-12px_rgba(0,0,0,0.5)] overflow-hidden flex flex-col max-h-[90dvh] overscroll-contain"
       >
         {/* Gradient top border */}
         <div className={`absolute top-0 left-0 right-0 h-1 bg-gradient-to-r ${activeVariant.buttonBg}`} />

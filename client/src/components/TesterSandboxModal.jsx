@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useAuth } from '../context/AuthContext';
 import api from '../api/axios';
 import showToast from '../utils/toastUtils';
+import useScrollLock from '../hooks/useScrollLock';
 import {
   FlaskConical,
   X,
@@ -32,6 +33,8 @@ export default function TesterSandboxModal() {
   const [actionLoading, setActionLoading] = useState(null); // 'redeem' | 'buy' | 'expire' | 'reset' | 'status'
   const [verifiedAccess, setVerifiedAccess] = useState(false);
   const isVerifyingRef = useRef(false);
+
+  useScrollLock(isOpen);
 
   // Tester subscription status
   const [status, setStatus] = useState(null);
@@ -489,19 +492,22 @@ export default function TesterSandboxModal() {
 
   return (
     <div
-      className="fixed inset-0 z-[100] flex items-center justify-center p-4 sm:p-6 overflow-y-auto"
+      className="fixed inset-0 z-[100] flex items-center justify-center p-4 sm:p-6 overflow-hidden"
       role="dialog"
       aria-modal="true"
       aria-labelledby="tester-sandbox-title"
     >
       {/* Backdrop */}
       <div
-        className="fixed inset-0 bg-black/85 backdrop-blur-md transition-opacity animate-in fade-in"
+        className="fixed inset-0 bg-black/85 sm:backdrop-blur-md transition-opacity animate-in fade-in touch-none"
         onClick={closeModal}
       />
 
       {/* Modal Card */}
-      <div className="relative w-full max-w-2xl bg-gray-950 border border-purple-500/30 rounded-3xl shadow-2xl shadow-purple-950/50 overflow-hidden z-10 my-auto animate-in zoom-in-95 duration-200">
+      <div
+        data-modal-content
+        className="relative w-full max-w-2xl bg-gray-950 border border-purple-500/30 rounded-3xl shadow-2xl shadow-purple-950/50 overflow-hidden z-10 flex flex-col max-h-[90dvh] overscroll-contain animate-in zoom-in-95 duration-200"
+      >
         {/* Glow accent banner */}
         <div className="h-1.5 bg-gradient-to-r from-purple-500 via-indigo-500 to-pink-500" />
 
@@ -535,7 +541,7 @@ export default function TesterSandboxModal() {
         </div>
 
         {/* Body */}
-        <div className="p-5 sm:p-6 space-y-6 max-h-[75vh] overflow-y-auto">
+        <div className="p-5 sm:p-6 space-y-6 flex-1 min-h-0 overflow-y-auto overscroll-contain custom-scrollbar">
           {/* Subscription HUD Card */}
           <div className="p-4 rounded-2xl bg-gradient-to-br from-white/[0.04] to-white/[0.01] border border-white/10 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-3">

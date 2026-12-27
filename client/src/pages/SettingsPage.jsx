@@ -50,6 +50,7 @@ import IdBadge from '../components/ui/IdBadge';
 const SubscriptionCard = lazy(() => import('../components/subscription/SubscriptionCard'));
 import { getEffectiveTier } from '../utils/subscriptionUtils';
 import { SettingsSkeleton } from '../components/ui/Skeletons';
+import useScrollLock from '../hooks/useScrollLock';
 
 const SettingsPage = () => {
   const { setUser } = useAuth();
@@ -126,6 +127,7 @@ const SettingsPage = () => {
     sessionName: '',
     action: null,
   });
+  useScrollLock(confirmModal.isOpen);
   const [editingSession, setEditingSession] = useState(null);
   const [editingName, setEditingName] = useState('');
   const [usernameStatus, setUsernameStatus] = useState('idle'); // idle | checking | available | taken | invalid | reserved
@@ -1359,8 +1361,15 @@ const SettingsPage = () => {
       )}
       {/* Confirmation Modal */}
       {confirmModal.isOpen && (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 p-4">
-          <div className="glass-dark rounded-2xl border border-gray-700/50 p-6 max-w-md w-full">
+        <div
+          className="fixed inset-0 bg-black/80 sm:bg-black/60 sm:backdrop-blur-sm flex items-center justify-center z-50 p-4 touch-none"
+          onClick={() => setConfirmModal((prev) => ({ ...prev, isOpen: false }))}
+        >
+          <div
+            data-modal-content
+            className="glass-dark rounded-2xl border border-gray-700/50 p-6 max-w-md w-full max-h-[90dvh] overflow-y-auto overscroll-contain"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="flex items-center justify-between mb-4">
               <div className="flex items-center gap-3">
                 <div className="p-2 bg-red-500/20 rounded-lg">

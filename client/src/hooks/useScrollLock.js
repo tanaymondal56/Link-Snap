@@ -4,34 +4,46 @@ import { useEffect } from 'react';
 let activeLocksCount = 0;
 let savedScrollY = 0;
 let savedScrollX = 0;
+let savedMainScrollTop = 0;
 
 /**
- * Custom hook to lock scrolling when a modal is open.
- * Preserves scroll position and prevents background scroll.
- * Also sets data-modal-open attribute to disable PullToRefresh during modal open.
- * Uses reference counting so multiple or nested modals never corrupt scroll state.
- * 
- * @param {boolean} isOpen - Whether the modal is currently open
+ * Custom hook to lock scrolling when a modal or mobile drawer is open.
+ * Preserves scroll position across html, body, and #main-content, preventing
+ * background scroll-chaining on iOS Safari, Android Chrome, and desktop.
+ * Also sets data-modal-open="true" to disable PullToRefresh while open.
+ * Uses reference counting so nested modals never prematurely release the lock.
+ *
+ * @param {boolean} isOpen - Whether the modal/drawer is currently open
  */
 export const useScrollLock = (isOpen) => {
   useEffect(() => {
     if (!isOpen) return;
 
+    const html = document.documentElement;
+    const body = document.body;
     const mainContent = document.getElementById('main-content');
 
-    // First active modal lock: capture scroll position and lock body & main-content
+    // First active lock: capture scroll positions and lock html, body & #main-content
     if (activeLocksCount === 0) {
-      document.body.setAttribute('data-modal-open', 'true');
       savedScrollY = window.scrollY || window.pageYOffset || 0;
       savedScrollX = window.scrollX || window.pageXOffset || 0;
-      document.body.style.position = 'fixed';
-      document.body.style.top = `-${savedScrollY}px`;
-      document.body.style.left = `-${savedScrollX}px`;
-      document.body.style.right = '0';
-      document.body.style.overflow = 'hidden';
+
+      body.setAttribute('data-modal-open', 'true');
+      html.style.overflow = 'hidden';
+      html.style.overscrollBehavior = 'none';
+
+      body.style.position = 'fixed';
+      body.style.top = `-${savedScrollY}px`;
+      body.style.left = `-${savedScrollX}px`;
+      body.style.right = '0';
+      body.style.width = '100%';
+      body.style.overflow = 'hidden';
+      body.style.overscrollBehavior = 'none';
 
       if (mainContent) {
+        savedMainScrollTop = mainContent.scrollTop;
         mainContent.style.overflow = 'hidden';
+        mainContent.style.overscrollBehavior = 'none';
       }
     }
 
@@ -40,20 +52,29 @@ export const useScrollLock = (isOpen) => {
     return () => {
       activeLocksCount = Math.max(0, activeLocksCount - 1);
 
-      // When all modal locks have been released, unlock body and restore scroll
+      // When all locks have been released, unlock and restore exact scroll positions
       if (activeLocksCount === 0) {
-        document.body.removeAttribute('data-modal-open');
-        document.body.style.position = '';
-        document.body.style.top = '';
-        document.body.style.left = '';
-        document.body.style.right = '';
-        document.body.style.overflow = '';
+        body.removeAttribute('data-modal-open');
+        html.style.overflow = '';
+        html.style.overscrollBehavior = '';
+
+        body.style.position = '';
+        body.style.top = '';
+        body.style.left = '';
+        body.style.right = '';
+        body.style.width = '';
+        body.style.overflow = '';
+        body.style.overscrollBehavior = '';
 
         if (mainContent) {
           mainContent.style.overflow = '';
+          mainContent.style.overscrollBehavior = '';
+          mainContent.scrollTop = savedMainScrollTop;
         }
 
-        window.scrollTo(savedScrollX, savedScrollY);
+        if (savedScrollX || savedScrollY) {
+          window.scrollTo(savedScrollX, savedScrollY);
+        }
       }
     };
   }, [isOpen]);

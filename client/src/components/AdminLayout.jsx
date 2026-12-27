@@ -376,7 +376,7 @@ const AdminLayout = () => {
         </div>
 
         <div className="relative z-10 w-full max-w-md">
-          <div className="backdrop-blur-xl bg-white/5 p-8 rounded-3xl shadow-2xl border border-white/10 relative overflow-hidden">
+          <div className="bg-gray-900/95 sm:backdrop-blur-xl sm:bg-white/5 p-8 rounded-3xl shadow-2xl border border-white/10 relative overflow-hidden">
             <div className="absolute top-0 left-1/2 -translate-x-1/2 w-40 h-1 bg-gradient-to-r from-transparent via-purple-500 to-transparent" />
             
             <div className="text-center">
@@ -523,7 +523,7 @@ const AdminLayout = () => {
         <div className="absolute inset-0 bg-[url('/grid-pattern.svg')] opacity-5" />
 
         <div className="relative z-10 w-full max-w-md">
-          <div className="backdrop-blur-xl bg-white/5 p-8 rounded-3xl shadow-2xl border border-white/10 relative overflow-hidden">
+          <div className="bg-gray-900/95 sm:backdrop-blur-xl sm:bg-white/5 p-8 rounded-3xl shadow-2xl border border-white/10 relative overflow-hidden">
             <div className="absolute top-0 left-1/2 -translate-x-1/2 w-40 h-1 bg-gradient-to-r from-transparent via-purple-500 to-transparent" />
             
             <div className="text-center mb-8">
@@ -636,7 +636,7 @@ const AdminLayout = () => {
         </div>
 
         <div className="relative z-10 max-w-md w-full">
-          <div className="backdrop-blur-xl bg-white/5 p-8 rounded-3xl shadow-2xl border border-red-500/20 text-center">
+          <div className="bg-gray-900/95 sm:backdrop-blur-xl sm:bg-white/5 p-8 rounded-3xl shadow-2xl border border-red-500/20 text-center">
             <div className="w-20 h-20 bg-red-500/10 rounded-2xl flex items-center justify-center mx-auto mb-6 border border-red-500/20">
               <ShieldX className="h-10 w-10 text-red-500" />
             </div>

@@ -2,6 +2,7 @@ import { Outlet, Navigate, Link } from 'react-router';
 import AdminSidebar from '../components/admin-console/AdminSidebar';
 import { useAuth } from '../context/AuthContext';
 import { AdminOverviewSkeleton } from '../components/ui/Skeletons';
+import useScrollLock from '../hooks/useScrollLock';
 import {
   Menu,
   Bell,
@@ -50,6 +51,9 @@ const AdminConsoleLayout = () => {
     applyTierTheme(tier);
   }, [user?.role]);
 
+  // Lock background scroll when mobile sidebar drawer is open
+  useScrollLock(mobileMenuOpen);
+
   if (loading) {
     return (
       <div className="min-h-screen bg-gray-950 p-6 lg:p-10 max-w-7xl mx-auto">
@@ -80,7 +84,7 @@ const AdminConsoleLayout = () => {
 
   return (
     <div
-      className="min-h-screen relative font-sans text-gray-100 overflow-x-hidden"
+      className="min-h-dvh relative font-sans text-gray-100 overflow-x-hidden"
     >
       {/* Mesh Gradient Background Layer */}
       <div className="mesh-gradient-bg">
@@ -93,7 +97,7 @@ const AdminConsoleLayout = () => {
       <AdminSidebar isOpen={mobileMenuOpen} onClose={() => setMobileMenuOpen(false)} />
 
       {/* Mobile Header */}
-      <div className="lg:hidden fixed top-0 left-0 right-0 h-16 bg-gray-950/90 backdrop-blur-xl border-b border-white/5 z-40 px-4 flex items-center justify-between">
+      <div className="lg:hidden fixed top-0 left-0 right-0 h-16 bg-gray-950/95 border-b border-white/10 z-40 px-4 flex items-center justify-between">
         <span className="font-bold text-lg">LinkSnap Admin</span>
         <button
           onClick={() => setMobileMenuOpen(!mobileMenuOpen)}

@@ -268,18 +268,26 @@
     @apply bg-gray-900/40 backdrop-blur-xl border border-white/5 rounded-2xl transition-all duration-300;
   }
 
-  .glass-card:hover {
-    @apply bg-gray-800/50 border-white/10 shadow-lg shadow-purple-500/5 -translate-y-1;
+  @media (hover: hover) {
+    .glass-card:hover {
+      @apply bg-gray-800/50 border-white/10 shadow-lg shadow-purple-500/5 -translate-y-1;
+    }
   }
+}
+
+/* Prevent horizontal page wobble/shake during vertical scrolling (clip preserves position:sticky) */
+html,
+body {
+  overflow-x: clip;
+  overscroll-behavior-x: none;
 }
 
 /* Mesh Gradient Animation */
 .mesh-gradient-bg {
   position: fixed;
-  top: 0;
-  left: 0;
-  width: 100vw;
-  height: 100vh;
+  inset: 0;
+  width: 100%;
+  height: 100%;
   z-index: -1;
   background-color: #030712;
   background-image:
@@ -741,41 +749,48 @@ html[data-nav='back']::view-transition-new(root) {
   }
 }
 
-/* Modal scroll lock - prevents background scroll while modal is open */
+/* Modal scroll lock - prevents background scroll while modal/dialog is open */
+html:has(dialog[open]:modal),
+html:has(body[data-modal-open='true']) {
+  overflow: hidden !important;
+  overscroll-behavior: none;
+}
+
 body[data-modal-open='true'] {
   overflow: hidden !important;
-  touch-action: none;
   overscroll-behavior: none;
   position: fixed;
   width: 100%;
 }
 
-/* Ensure modal content can still scroll */
-body[data-modal-open='true'] [data-modal-content] {
-  touch-action: pan-y;
+/* Ensure modal content can scroll smoothly on touch without chaining to background */
+dialog[open],
+[data-modal-content] {
+  touch-action: pan-x pan-y;
   overscroll-behavior: contain;
 }
 
-/* Contain overscroll in all scrollable modal areas */
-body[data-modal-open='true'] [data-modal-content] * {
-  overscroll-behavior: contain;
-}
-
-/* Style for scrollable areas in modals */
+/* Contain overscroll in all scrollable modal areas (also enforce min-h-0 for flex shrink) */
+dialog[open] .overflow-y-auto,
+dialog[open] .overflow-auto,
 [data-modal-content] .overflow-y-auto,
 [data-modal-content] .overflow-auto {
+  min-height: 0;
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
 }
 
 /* ─── Native <dialog> styling (top-layer modals) ─────────────────────────── */
 dialog:modal {
   overscroll-behavior: contain;
+  max-height: 100dvh;
 }
 
 dialog::backdrop {
   overflow: hidden;
-  overscroll-behavior: contain;
+  overscroll-behavior: none;
+  touch-action: none;
 }
 
 @layer components {
@@ -824,7 +839,7 @@ dialog::backdrop {
   animation: app-dialog-in var(--dur-med) var(--ease-spring);
 }
 .app-dialog[open]::backdrop {
-  background: rgb(0 0 0 / 0.7);
+  background: rgb(3 7 18 / 0.76);
   backdrop-filter: blur(4px);
   animation: app-backdrop-in var(--dur-med) ease-out;
 }
@@ -834,15 +849,15 @@ dialog::backdrop {
     scale: 0.94;
   }
 }
+/* Animate opacity only (animating backdrop-filter per-frame causes GPU flicker/artifacts) */
 @keyframes app-backdrop-in {
   from {
     opacity: 0;
-    backdrop-filter: blur(0);
   }
 }
 
 /* Exit path: JS adds .closing before close() so the transition plays out
-   while [open] is still set, then allow-discrete lets it finish removing. */
+   while [open] is still set. */
 .app-dialog,
 .app-dialog::backdrop {
   transition:
@@ -855,7 +870,49 @@ dialog::backdrop {
 }
 .app-dialog.closing::backdrop {
   opacity: 0;
-  backdrop-filter: blur(0);
+}
+
+/* ─── Mobile crispness & GPU/blur optimization (< 768px) ─────────────────── */
+/* Disables artifact-prone backdrop-filter layers on mobile viewports and
+   replaces translucent glass utilities with crisp, high-contrast dark surfaces
+   for clean rendering and 60-120fps touch scrolling. */
+@media (max-width: 767px) {
+  .app-dialog[open]::backdrop {
+    background: rgb(3 7 18 / 0.84);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+
+  .backdrop-blur-xs,
+  .backdrop-blur-sm,
+  .backdrop-blur,
+  .backdrop-blur-md,
+  .backdrop-blur-lg,
+  .backdrop-blur-xl,
+  .backdrop-blur-2xl,
+  .backdrop-blur-3xl,
+  .glass,
+  .glass-dark,
+  .cosmic-glass,
+  .glass-dock,
+  .glass-card {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+
+  .glass {
+    background-color: rgb(31 41 55 / 0.92);
+  }
+  .glass-dark,
+  .cosmic-glass {
+    background-color: rgb(15 23 42 / 0.95);
+  }
+  .glass-dock {
+    background-color: rgb(3 7 18 / 0.97);
+  }
+  .glass-card {
+    background-color: rgb(15 23 42 / 0.92);
+  }
 }
 
 /* Custom scrollbar styles */
@@ -928,10 +985,14 @@ input[type='datetime-local'] {
   appearance: none;
 }
 
-/* Ensure datetime picker doesn't overflow container */
+/* Prevent iOS Safari auto-zoom on form control focus (requires >= 16px) */
 @media (max-width: 640px) {
+  input:not([type='checkbox']):not([type='radio']):not([type='range']),
+  textarea,
+  select {
+    font-size: max(16px, 1em);
+  }
   input[type='datetime-local'] {
-    font-size: 16px; /* Prevent iOS Safari auto-zoom on input focus (requires >= 16px) */
     padding-left: 12px;
     padding-right: 12px;
   }
@@ -1038,9 +1099,13 @@ input[type='datetime-local'] {
 }
 
 /* ─── Long-list rendering containment (INP aid) ──────────────────────────── */
-.cv-auto {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 320px;
+/* Desktop only: variable-height cards on mobile can cause scroll-height jumps
+   when content-visibility swaps estimated intrinsic height for measured height. */
+@media (min-width: 768px) {
+  .cv-auto {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 220px;
+  }
 }
 /* Forced-colors / high-contrast users: keep borders visible */
 @media (forced-colors: active) {

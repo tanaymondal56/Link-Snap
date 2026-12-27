@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import useScrollLock from '../../hooks/useScrollLock';
 
 const SUPPORTS_CLOSEDBY =
   typeof HTMLDialogElement !== 'undefined' && 'closedBy' in HTMLDialogElement.prototype;
@@ -37,6 +38,9 @@ const AppDialog = ({
   const pointerDownOutsideRef = useRef(false);
   const isOpenRef = useRef(isOpen);
   const onCloseRef = useRef(onClose);
+
+  // Reference-counted background scroll lock (prevents mobile iOS/Android scroll-chaining)
+  useScrollLock(isOpen);
 
   useEffect(() => {
     isOpenRef.current = isOpen;

@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import useScrollLock from '../hooks/useScrollLock';
 
 const isTypingTarget = (target) => {
   if (!target || !(target instanceof HTMLElement)) return false;
@@ -43,6 +44,8 @@ export default function CommandPalette() {
   const closeTimerRef = useRef(null);
   const closeListenerRef = useRef(null);
   const pointerDownOutsideRef = useRef(false);
+
+  useScrollLock(isOpen);
 
   const commands = useMemo(() => {
     const base = [
@@ -301,7 +304,10 @@ export default function CommandPalette() {
       onPointerUp={handlePointerUp}
       className="app-dialog w-[min(92vw,34rem)]"
     >
-      <div className="bg-gray-900/95 backdrop-blur-xl border border-white/10 rounded-2xl shadow-2xl overflow-hidden text-white">
+      <div
+        data-modal-content
+        className="bg-gray-900/98 sm:bg-gray-900/95 sm:backdrop-blur-xl border border-white/10 rounded-2xl shadow-2xl overflow-hidden text-white flex flex-col max-h-[85dvh] overscroll-contain"
+      >
         {/* Search Header */}
         <div className="flex items-center gap-3 px-4 py-3.5 border-b border-white/10">
           <Search className="w-4 h-4 text-gray-400 shrink-0" aria-hidden="true" />
