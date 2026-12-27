@@ -607,18 +607,18 @@ const AdminSettings = () => {
           {/* Test Email Section */}
           <div className="mt-8 pt-6 border-t border-white/5">
             <h4 className="text-sm font-medium text-gray-300 mb-4">Test Connection</h4>
-            <form onSubmit={handleTestEmail} className="flex gap-3">
+            <form onSubmit={handleTestEmail} className="flex flex-col sm:flex-row gap-3">
               <input
                 type="email"
                 placeholder="recipient@example.com"
                 value={testEmailAddress}
                 onChange={(e) => setTestEmailAddress(e.target.value)}
-                className="flex-1 bg-gray-900/50 border border-white/10 rounded-xl px-4 py-2.5 text-white focus:outline-none focus:border-blue-500/50"
+                className="flex-1 min-w-0 bg-gray-900/50 border border-white/10 rounded-xl px-4 py-2.5 text-white focus:outline-none focus:border-blue-500/50"
               />
               <button
                 type="submit"
                 disabled={testingEmail || !settings.emailConfigured}
-                className="px-4 py-2.5 bg-white/5 hover:bg-white/10 text-white rounded-xl border border-white/10 transition-all disabled:opacity-50 flex items-center gap-2"
+                className="px-4 py-2.5 bg-white/5 hover:bg-white/10 text-white rounded-xl border border-white/10 transition-all disabled:opacity-50 flex items-center justify-center gap-2 whitespace-nowrap shrink-0"
               >
                 {testingEmail ? (
                   <RefreshCw className="animate-spin" size={18} />

@@ -319,7 +319,7 @@ export default function BioSettings() {
   }
 
   return (
-    <div className="space-y-6 relative">
+    <div className="space-y-6 relative min-w-0 max-w-full overflow-x-clip">
       {/* Pro/Business Lock Overlay */}
       {isLocked && (
         <div className="absolute inset-0 z-20 flex items-start justify-center pt-20">
@@ -353,32 +353,32 @@ export default function BioSettings() {
       )}
 
       {/* Content - Blurred for Free users */}
-      <div className={isLocked ? 'blur-sm pointer-events-none select-none' : ''}>
+      <div className={`space-y-6 min-w-0 ${isLocked ? 'blur-sm pointer-events-none select-none' : ''}`}>
         {/* Header */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 min-w-0">
+          <div className="min-w-0">
             <h1 className="text-2xl font-bold text-white">Link-in-Bio</h1>
             <p className="text-slate-400 text-sm mt-1">Customize your public profile page</p>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 sm:gap-3 w-full sm:w-auto">
             {/* Preview Link */}
             <a
               href={profileUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="flex items-center gap-2 px-4 py-2 rounded-xl bg-white/5 border border-white/10 text-slate-300 hover:bg-white/10 transition text-sm"
+              className="flex items-center justify-center gap-2 px-3 sm:px-4 py-2.5 sm:py-2 rounded-xl bg-white/5 border border-white/10 text-slate-300 hover:bg-white/10 transition text-sm whitespace-nowrap shrink-0"
             >
-              <ExternalLink className="w-4 h-4" />
+              <ExternalLink className="w-4 h-4 shrink-0" />
               Preview
             </a>
 
             {/* Copy Link */}
             <button
               onClick={handleCopyLink}
-              className="flex items-center gap-2 px-4 py-2 rounded-xl bg-white/5 border border-white/10 text-slate-300 hover:bg-white/10 transition text-sm"
+              className="flex items-center justify-center gap-2 px-3 sm:px-4 py-2.5 sm:py-2 rounded-xl bg-white/5 border border-white/10 text-slate-300 hover:bg-white/10 transition text-sm whitespace-nowrap shrink-0"
             >
-              {copied ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+              {copied ? <Check className="w-4 h-4 shrink-0" /> : <Copy className="w-4 h-4 shrink-0" />}
               Copy Link
             </button>
 
@@ -391,9 +391,9 @@ export default function BioSettings() {
                   url: profileUrl,
                 })
               }
-              className="flex items-center gap-2 px-4 py-2 rounded-xl bg-purple-600/30 hover:bg-purple-600/40 border border-purple-500/30 text-purple-200 transition text-sm shadow-sm"
+              className="flex items-center justify-center gap-2 px-3 sm:px-4 py-2.5 sm:py-2 rounded-xl bg-purple-600/30 hover:bg-purple-600/40 border border-purple-500/30 text-purple-200 transition text-sm shadow-sm whitespace-nowrap shrink-0"
             >
-              <Share2 className="w-4 h-4" />
+              <Share2 className="w-4 h-4 shrink-0" />
               Share
             </button>
 
@@ -401,9 +401,9 @@ export default function BioSettings() {
             <button
               onClick={handleSave}
               disabled={saving}
-              className={`flex items-center gap-2 px-5 py-2 rounded-xl bg-gradient-to-r from-indigo-500 to-purple-500 text-white font-medium hover:opacity-90 transition disabled:opacity-50 relative`}
+              className="flex items-center justify-center gap-2 px-4 sm:px-5 py-2.5 sm:py-2 rounded-xl bg-gradient-to-r from-indigo-500 to-purple-500 text-white font-medium hover:opacity-90 transition disabled:opacity-50 relative text-sm whitespace-nowrap shrink-0"
             >
-              {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+              {saving ? <Loader2 className="w-4 h-4 animate-spin shrink-0" /> : <Save className="w-4 h-4 shrink-0" />}
               Save
               {hasChanges && !saving && (
                 <span
@@ -417,10 +417,10 @@ export default function BioSettings() {
 
         {/* Visibility Toggle */}
         <div className="bg-white/5 backdrop-blur-xl border border-white/10 rounded-2xl p-5">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-3">
+          <div className="flex items-center justify-between gap-3 min-w-0">
+            <div className="flex items-center gap-3 min-w-0">
               <div
-                className={`p-2.5 rounded-xl ${isEnabled ? 'bg-green-500/20' : 'bg-red-500/20'}`}
+                className={`p-2.5 rounded-xl shrink-0 ${isEnabled ? 'bg-green-500/20' : 'bg-red-500/20'}`}
               >
                 {isEnabled ? (
                   <Eye className="w-5 h-5 text-green-400" />
@@ -441,7 +441,7 @@ export default function BioSettings() {
               disabled={toggling}
               aria-pressed={isEnabled}
               aria-label={isEnabled ? 'Disable public profile' : 'Enable public profile'}
-              className={`relative w-14 h-7 rounded-full transition-colors ${
+              className={`relative w-14 h-7 rounded-full transition-colors shrink-0 ${
                 isEnabled ? 'bg-green-500' : 'bg-slate-600'
               } ${toggling ? 'opacity-50' : ''}`}
             >
@@ -622,7 +622,7 @@ export default function BioSettings() {
                       <p className="text-xs text-slate-500 truncate">{link.originalUrl}</p>
                     </div>
 
-                    <span className="text-xs text-slate-500">
+                    <span className="text-xs text-slate-500 shrink-0 whitespace-nowrap">
                       {link.clicks?.toLocaleString() || 0} clicks
                     </span>
                   </div>

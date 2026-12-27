@@ -107,8 +107,8 @@ const AdminConsoleLayout = () => {
         </button>
       </div>
 
-      {/* Main Content Area */}
-      <main className="lg:pl-[300px] min-h-screen pt-28 px-4 pb-20 lg:p-6 lg:pt-8 transition-all duration-300">
+      {/* Main Content Area — overflow-x-clip stops accidental sideways touch panning */}
+      <main className="lg:pl-[300px] min-h-dvh max-w-full overflow-x-clip pt-28 px-4 pb-24 lg:p-6 lg:pt-8 transition-all duration-300">
         {/* Top Bar */}
         <header className="mb-8 flex flex-col md:flex-row md:items-center justify-between gap-4">
           {/* Page Title Area (left empty for page-specific content) */}

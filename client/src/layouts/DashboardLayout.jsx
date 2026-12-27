@@ -449,10 +449,10 @@ const DashboardLayout = () => {
           </div>
         </header>
 
-        {/* Scrollable Content Area */}
-        <main id="main-content" className="flex-1 overflow-y-auto overscroll-contain p-4 pb-24 lg:p-8">
+        {/* Scrollable Content Area — overflow-x-clip stops accidental sideways touch panning */}
+        <main id="main-content" className="flex-1 overflow-y-auto overflow-x-clip overscroll-contain p-4 pb-24 lg:p-8">
           <LazyPullToRefresh onRefresh={() => window.location.reload()}>
-            <div className="max-w-6xl mx-auto min-h-[calc(100vh-8rem)] animate-fade-in">
+            <div className="max-w-6xl mx-auto min-w-0 min-h-[calc(100dvh-8rem)] animate-fade-in">
               <Outlet context={{ onLinkCreated: handleLinkCreated }} />
             </div>
           </LazyPullToRefresh>

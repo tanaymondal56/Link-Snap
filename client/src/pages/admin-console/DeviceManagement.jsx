@@ -243,13 +243,13 @@ const DeviceManagement = () => {
             Manage devices that can access admin panel via biometrics
           </p>
         </div>
-        <div className="flex gap-3">
+        <div className="flex flex-wrap items-center gap-2 sm:gap-3">
           <button
             onClick={fetchDevices}
             disabled={loading}
-            className="flex items-center gap-2 px-4 py-2 bg-white/5 hover:bg-white/10 border border-white/10 rounded-lg text-gray-300 text-sm transition-all"
+            className="flex items-center gap-2 px-3 sm:px-4 py-2 bg-white/5 hover:bg-white/10 border border-white/10 rounded-lg text-gray-300 text-sm whitespace-nowrap shrink-0 transition-all"
           >
-            <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`h-4 w-4 shrink-0 ${loading ? 'animate-spin' : ''}`} />
             Refresh
           </button>
           <button
@@ -264,7 +264,7 @@ const DeviceManagement = () => {
               }
             }}
             disabled={verifying || registering || !webAuthnSupported || isMasterAdmin}
-            className="flex items-center gap-2 px-4 py-2 bg-white/5 hover:bg-white/10 border border-emerald-500/30 text-emerald-300 hover:text-emerald-200 rounded-lg text-sm font-medium transition-all disabled:opacity-50"
+            className="flex items-center gap-2 px-3 sm:px-4 py-2 bg-white/5 hover:bg-white/10 border border-emerald-500/30 text-emerald-300 hover:text-emerald-200 rounded-lg text-sm font-medium whitespace-nowrap shrink-0 transition-all disabled:opacity-50"
             title={
               isMasterAdmin
                 ? 'Passkey features are disabled for Master Admin accounts'
@@ -272,22 +272,22 @@ const DeviceManagement = () => {
             }
           >
             {verifying ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
+              <Loader2 className="h-4 w-4 animate-spin shrink-0" />
             ) : (
-              <ShieldCheck className="h-4 w-4" />
+              <ShieldCheck className="h-4 w-4 shrink-0" />
             )}
             Verify Passkey
           </button>
           <button
             onClick={handleRegisterDevice}
             disabled={registering || verifying || !webAuthnSupported || isMasterAdmin}
-            className="flex items-center gap-2 px-4 py-2 bg-gradient-to-r from-purple-600 to-pink-600 hover:from-purple-500 hover:to-pink-500 rounded-lg text-white text-sm font-medium transition-all disabled:opacity-50"
+            className="flex items-center gap-2 px-3 sm:px-4 py-2 bg-gradient-to-r from-purple-600 to-pink-600 hover:from-purple-500 hover:to-pink-500 rounded-lg text-white text-sm font-medium whitespace-nowrap shrink-0 transition-all disabled:opacity-50"
             title={isMasterAdmin ? 'Passkey features are disabled for Master Admin accounts' : undefined}
           >
             {registering ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
+              <Loader2 className="h-4 w-4 animate-spin shrink-0" />
             ) : (
-              <Plus className="h-4 w-4" />
+              <Plus className="h-4 w-4 shrink-0" />
             )}
             Register This Device
           </button>
