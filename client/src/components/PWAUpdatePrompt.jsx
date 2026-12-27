@@ -9,6 +9,7 @@ import {
   compareVersions,
 } from '../config/version';
 import { useAppVersion } from '../hooks/useAppVersion';
+import { hasPendingPWAUpdate, checkForPWAUpdate } from '../pwa';
 
 // Check if the app is running as an installed PWA (standalone mode or window-controls-overlay)
 const isInstalledPWA = () => {
@@ -26,8 +27,8 @@ const PWAUpdatePrompt = () => {
   const [isSimulated, setIsSimulated] = useState(false);
   // Check PWA status on initial render
   const [isPWA] = useState(() => isInstalledPWA());
-  // Track if the SW signalled a new version is waiting
-  const [swNeedsRefresh, setSwNeedsRefresh] = useState(false);
+  // Track if the SW signalled a new version is waiting (including events fired before lazy mount)
+  const [swNeedsRefresh, setSwNeedsRefresh] = useState(() => hasPendingPWAUpdate());
   const currentVersion = getStoredVersion();
   const appVersion = useAppVersion();
   const newVersion = appVersion;
@@ -64,13 +65,33 @@ const PWAUpdatePrompt = () => {
     return () => document.removeEventListener('keydown', handleKeyDown, true);
   }, [shouldBlock]);
 
-  // Listen for background SW refresh signal from pwa.js
+  // Listen for background SW refresh signal from pwa.js and check for already-waiting SW on mount
   useEffect(() => {
+    let active = true;
     const handleNeedRefresh = () => {
-      setSwNeedsRefresh(true);
+      if (active) setSwNeedsRefresh(true);
     };
     window.addEventListener('pwa-need-refresh', handleNeedRefresh);
-    return () => window.removeEventListener('pwa-need-refresh', handleNeedRefresh);
+
+    // Catch waiting SW already installed before this lazy component mounted (critical for iOS PWA)
+    if (hasPendingPWAUpdate()) {
+      setSwNeedsRefresh(true);
+    } else if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+      navigator.serviceWorker
+        .getRegistration()
+        .then((reg) => {
+          if (active && reg?.waiting) {
+            setSwNeedsRefresh(true);
+          }
+        })
+        .catch(() => {});
+      checkForPWAUpdate();
+    }
+
+    return () => {
+      active = false;
+      window.removeEventListener('pwa-need-refresh', handleNeedRefresh);
+    };
   }, []);
 
   // Listen for manual simulation trigger from DevCommandCenter

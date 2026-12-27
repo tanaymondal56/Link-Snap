@@ -269,17 +269,20 @@ const AdminSettings = () => {
         {/* System Policies */}
         <BentoCard title="System Policies" icon={ShieldCheck} variant="default">
           <div className="mt-4 space-y-4">
-            <div className="flex items-center justify-between p-4 rounded-xl bg-white/5 border border-white/5">
-              <div>
+            <div className="flex items-center justify-between gap-4 p-4 rounded-xl bg-white/5 border border-white/5">
+              <div className="min-w-0">
                 <h3 className="font-medium text-white">Require Email Verification</h3>
                 <p className="text-sm text-gray-400">
                   New users must verify email before logging in
                 </p>
               </div>
               <button
+                type="button"
+                role="switch"
+                aria-checked={Boolean(settings.requireEmailVerification)}
                 onClick={handleToggleVerification}
                 disabled={togglingVerification}
-                className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 focus:ring-offset-gray-900 disabled:opacity-50 ${
+                className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 focus:ring-offset-gray-900 disabled:opacity-50 ${
                   settings.requireEmailVerification ? 'bg-blue-600' : 'bg-gray-700'
                 }`}
               >
@@ -292,14 +295,17 @@ const AdminSettings = () => {
             </div>
 
             {/* Safe Browsing Config */}
-            <div className="flex items-center justify-between p-4 rounded-xl bg-white/5 border border-white/5">
-              <div>
+            <div className="flex items-center justify-between gap-4 p-4 rounded-xl bg-white/5 border border-white/5">
+              <div className="min-w-0">
                 <h3 className="font-medium text-white">Safe Browsing Integration</h3>
                 <p className="text-sm text-gray-400">
                   Check links for malware/phishing (Google API)
                 </p>
               </div>
               <button
+                type="button"
+                role="switch"
+                aria-checked={Boolean(settings.safeBrowsingEnabled)}
                 onClick={async () => {
                   try {
                     const newValue = !settings.safeBrowsingEnabled;
@@ -312,7 +318,7 @@ const AdminSettings = () => {
                     showToast.error('Failed to update settings');
                   }
                 }}
-                className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 focus:ring-offset-gray-900 ${
+                className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 focus:ring-offset-gray-900 ${
                   settings.safeBrowsingEnabled ? 'bg-blue-600' : 'bg-gray-700'
                 }`}
               >
@@ -326,12 +332,15 @@ const AdminSettings = () => {
 
             {settings.safeBrowsingEnabled && (
               <>
-                <div className="flex items-center justify-between p-4 rounded-xl bg-white/5 border border-white/5">
-                  <div>
+                <div className="flex items-center justify-between gap-4 p-4 rounded-xl bg-white/5 border border-white/5">
+                  <div className="min-w-0">
                     <h3 className="font-medium text-white">Auto-Check New Links</h3>
                     <p className="text-sm text-gray-400">Scan immediately upon creation</p>
                   </div>
                   <button
+                    type="button"
+                    role="switch"
+                    aria-checked={Boolean(settings.safeBrowsingAutoCheck)}
                     onClick={async () => {
                       try {
                         const newValue = !settings.safeBrowsingAutoCheck;
@@ -344,7 +353,7 @@ const AdminSettings = () => {
                         showToast.error('Failed to update settings');
                       }
                     }}
-                    className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 focus:ring-offset-gray-900 ${
+                    className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 focus:ring-offset-gray-900 ${
                       settings.safeBrowsingAutoCheck ? 'bg-blue-600' : 'bg-gray-700'
                     }`}
                   >

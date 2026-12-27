@@ -89,12 +89,18 @@ const AppDialog = ({
   }, [isOpen]);
 
   const handleCancel = (e) => {
+    // Ignore bubbled cancel events from nested <AppDialog> instances
+    if (e.target !== dialogRef.current) return;
     // Route Escape & native closedby light-dismiss through React state so exit animation runs cleanly
     e.preventDefault();
+    e.stopPropagation();
     onCloseRef.current?.();
   };
 
-  const handleNativeClose = () => {
+  const handleNativeClose = (e) => {
+    // React 19 propagates <dialog onClose> up the React tree — ignore nested dialog closes
+    if (e.target !== dialogRef.current) return;
+    e.stopPropagation();
     // Sync back to React if closed externally without going through React state
     if (isOpenRef.current) {
       onCloseRef.current?.();
