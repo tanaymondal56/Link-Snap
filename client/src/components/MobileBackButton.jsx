@@ -52,8 +52,10 @@ const MobileBackButton = () => {
 
   return (
     <button
+      type="button"
+      data-mobile-back-btn
       onClick={handleBack}
-      className="fixed bottom-20 left-4 z-[9998] w-12 h-12 bg-gray-800/90 backdrop-blur-sm border border-gray-700/50 rounded-full shadow-lg flex items-center justify-center text-white hover:bg-gray-700 active:scale-95 transition-all duration-150"
+      className="fixed bottom-20 left-4 z-[9998] w-12 h-12 bg-gray-900/95 border border-gray-700/60 rounded-full shadow-lg flex items-center justify-center text-white hover:bg-gray-800 active:scale-95 transition-all duration-150"
       aria-label="Go back"
     >
       <ChevronLeft className="w-6 h-6" />

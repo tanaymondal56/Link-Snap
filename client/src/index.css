@@ -756,6 +756,13 @@ html:has(body[data-modal-open='true']) {
   overscroll-behavior: none;
 }
 
+/* Hide floating PWA back button whenever a modal, dialog, or drawer is open */
+body[data-modal-open='true'] [data-mobile-back-btn],
+html:has(dialog[open]:modal) [data-mobile-back-btn] {
+  opacity: 0;
+  pointer-events: none;
+}
+
 body[data-modal-open='true'] {
   overflow: hidden !important;
   overscroll-behavior: none;

@@ -17,6 +17,7 @@ import {
   Loader2
 } from 'lucide-react';
 import BentoCard from '../../components/admin-console/ui/BentoCard';
+import AppDialog from '../../components/ui/AppDialog';
 import showToast from '../../utils/toastUtils';
 import {
   getDevices,
@@ -568,110 +569,133 @@ const DeviceManagement = () => {
         </BentoCard>
       )}
 
-      {/* Custom Confirm Modal (replaces native confirm) */}
-      {revokeConfirmModal.show && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-          <div className="bg-gray-900/95 border border-white/10 rounded-2xl p-6 max-w-sm w-full shadow-2xl">
-            <div className="flex items-center gap-3 mb-4">
-              <div className="w-10 h-10 rounded-xl bg-red-500/20 flex items-center justify-center">
-                <AlertTriangle className="h-5 w-5 text-red-400" />
-              </div>
-              <h3 className="text-lg font-semibold text-white">Revoke Device?</h3>
+      {/* Custom Confirm Modal (top-layer AppDialog) */}
+      <AppDialog
+        isOpen={revokeConfirmModal.show}
+        onClose={() => setRevokeConfirmModal({ show: false, deviceId: null, deviceName: '' })}
+        titleId="revoke-device-modal-title"
+        maxWidthClass="max-w-sm"
+      >
+        <div
+          data-modal-content
+          className="bg-gray-900 border border-white/10 rounded-2xl p-6 w-full shadow-2xl max-h-[90dvh] overflow-y-auto overscroll-contain"
+        >
+          <div className="flex items-center gap-3 mb-4">
+            <div className="w-10 h-10 rounded-xl bg-red-500/20 flex items-center justify-center shrink-0">
+              <AlertTriangle className="h-5 w-5 text-red-400" />
             </div>
-            <p className="text-gray-400 text-sm mb-6">
-              Are you sure you want to revoke <span className="text-white font-medium">"{revokeConfirmModal.deviceName}"</span>? 
-              This device will lose admin access.
-            </p>
-            <div className="flex gap-3">
-              <button
-                onClick={() => setRevokeConfirmModal({ show: false, deviceId: null, deviceName: '' })}
-                className="flex-1 py-2.5 px-4 bg-white/5 hover:bg-white/10 border border-white/10 text-gray-300 rounded-xl text-sm font-medium transition-all"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={confirmRevokeDevice}
-                className="flex-1 py-2.5 px-4 bg-red-500/20 hover:bg-red-500/30 border border-red-500/30 text-red-400 rounded-xl text-sm font-medium transition-all"
-              >
-                Revoke
-              </button>
-            </div>
+            <h3 id="revoke-device-modal-title" className="text-lg font-semibold text-white">
+              Revoke Device?
+            </h3>
           </div>
-        </div>
-      )}
-
-      {/* Verify Passkey Device Selection Modal */}
-      {showVerifyModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-          <div className="bg-gray-900/95 border border-white/10 rounded-2xl p-6 max-w-md w-full shadow-2xl">
-            <div className="flex items-center justify-between mb-4">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-purple-500/20 flex items-center justify-center">
-                  <ShieldCheck className="h-5 w-5 text-purple-400" />
-                </div>
-                <div>
-                  <h3 className="text-lg font-semibold text-white">Choose Passkey</h3>
-                  <p className="text-gray-400 text-xs">Select which passkey you want to verify</p>
-                </div>
-              </div>
-              <button
-                onClick={() => setShowVerifyModal(false)}
-                className="p-1 text-gray-500 hover:text-gray-300 rounded"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <div className="space-y-2 mb-4">
-              {devices.filter((d) => d.isActive).map((dev) => (
-                <button
-                  key={dev._id}
-                  onClick={() => {
-                    setShowVerifyModal(false);
-                    handleVerifyPasskey(dev._id);
-                  }}
-                  className="w-full text-left p-3 rounded-xl bg-white/5 hover:bg-purple-500/10 border border-white/10 hover:border-purple-500/30 transition-all flex items-center justify-between group"
-                >
-                  <div className="min-w-0">
-                    <p className="font-medium text-white group-hover:text-purple-300 text-sm truncate">
-                      {dev.deviceName}
-                    </p>
-                    <p className="text-xs text-gray-400 truncate">
-                      {dev.deviceModel} • {dev.deviceOS} {dev.credentialDeviceType === 'multiDevice' ? '(Synced / Cloud)' : '(Device-Bound)'}
-                    </p>
-                  </div>
-                  <ShieldCheck className="h-4 w-4 text-purple-400 shrink-0 ml-2" />
-                </button>
-              ))}
-
-              <button
-                onClick={() => {
-                  setShowVerifyModal(false);
-                  handleVerifyPasskey(null);
-                }}
-                className="w-full text-left p-3 rounded-xl bg-white/5 hover:bg-emerald-500/10 border border-white/10 hover:border-emerald-500/30 transition-all flex items-center justify-between group"
-              >
-                <div>
-                  <p className="font-medium text-white group-hover:text-emerald-300 text-sm">
-                    Any Device (Browser Sheet)
-                  </p>
-                  <p className="text-xs text-gray-400">
-                    Prompt all local, cloud, and cross-device passkeys
-                  </p>
-                </div>
-                <Fingerprint className="h-4 w-4 text-emerald-400 shrink-0 ml-2" />
-              </button>
-            </div>
-
+          <p className="text-gray-400 text-sm mb-6">
+            Are you sure you want to revoke <span className="text-white font-medium">&quot;{revokeConfirmModal.deviceName}&quot;</span>? 
+            This device will lose admin access.
+          </p>
+          <div className="flex gap-3">
             <button
-              onClick={() => setShowVerifyModal(false)}
-              className="w-full py-2.5 px-4 bg-white/5 hover:bg-white/10 border border-white/10 text-gray-300 rounded-xl text-sm font-medium transition-all"
+              type="button"
+              onClick={() => setRevokeConfirmModal({ show: false, deviceId: null, deviceName: '' })}
+              className="flex-1 py-2.5 px-4 bg-white/5 hover:bg-white/10 border border-white/10 text-gray-300 rounded-xl text-sm font-medium transition-all"
             >
               Cancel
             </button>
+            <button
+              type="button"
+              onClick={confirmRevokeDevice}
+              className="flex-1 py-2.5 px-4 bg-red-500/20 hover:bg-red-500/30 border border-red-500/30 text-red-400 rounded-xl text-sm font-medium transition-all"
+            >
+              Revoke
+            </button>
           </div>
         </div>
-      )}
+      </AppDialog>
+
+      {/* Verify Passkey Device Selection Modal (top-layer AppDialog) */}
+      <AppDialog
+        isOpen={showVerifyModal}
+        onClose={() => setShowVerifyModal(false)}
+        titleId="choose-passkey-modal-title"
+        maxWidthClass="max-w-md"
+      >
+        <div
+          data-modal-content
+          className="bg-gray-900 border border-white/10 rounded-2xl p-5 sm:p-6 w-full shadow-2xl flex flex-col max-h-[88dvh] overscroll-contain overflow-hidden"
+        >
+          <div className="flex items-center justify-between mb-4 shrink-0">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-10 h-10 rounded-xl bg-purple-500/20 flex items-center justify-center shrink-0">
+                <ShieldCheck className="h-5 w-5 text-purple-400" />
+              </div>
+              <div className="min-w-0">
+                <h3 id="choose-passkey-modal-title" className="text-lg font-semibold text-white">
+                  Choose Passkey
+                </h3>
+                <p className="text-gray-400 text-xs">Select which passkey you want to verify</p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowVerifyModal(false)}
+              aria-label="Close"
+              className="p-1.5 text-gray-400 hover:text-white hover:bg-white/10 rounded-lg transition-colors shrink-0"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+
+          <div className="space-y-2 mb-4 flex-1 min-h-0 overflow-y-auto overscroll-contain custom-scrollbar">
+            {devices.filter((d) => d.isActive).map((dev) => (
+              <button
+                key={dev._id}
+                type="button"
+                onClick={() => {
+                  setShowVerifyModal(false);
+                  handleVerifyPasskey(dev._id);
+                }}
+                className="w-full text-left p-3 rounded-xl bg-white/5 hover:bg-purple-500/10 border border-white/10 hover:border-purple-500/30 transition-all flex items-center justify-between group"
+              >
+                <div className="min-w-0">
+                  <p className="font-medium text-white group-hover:text-purple-300 text-sm truncate">
+                    {dev.deviceName}
+                  </p>
+                  <p className="text-xs text-gray-400 truncate">
+                    {dev.deviceModel} • {dev.deviceOS} {dev.credentialDeviceType === 'multiDevice' ? '(Synced / Cloud)' : '(Device-Bound)'}
+                  </p>
+                </div>
+                <ShieldCheck className="h-4 w-4 text-purple-400 shrink-0 ml-2" />
+              </button>
+            ))}
+
+            <button
+              type="button"
+              onClick={() => {
+                setShowVerifyModal(false);
+                handleVerifyPasskey(null);
+              }}
+              className="w-full text-left p-3 rounded-xl bg-white/5 hover:bg-emerald-500/10 border border-white/10 hover:border-emerald-500/30 transition-all flex items-center justify-between group"
+            >
+              <div className="min-w-0">
+                <p className="font-medium text-white group-hover:text-emerald-300 text-sm">
+                  Any Device (Browser Sheet)
+                </p>
+                <p className="text-xs text-gray-400">
+                  Prompt all local, cloud, and cross-device passkeys
+                </p>
+              </div>
+              <Fingerprint className="h-4 w-4 text-emerald-400 shrink-0 ml-2" />
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setShowVerifyModal(false)}
+            className="w-full py-2.5 px-4 bg-white/5 hover:bg-white/10 border border-white/10 text-gray-300 rounded-xl text-sm font-medium transition-all shrink-0"
+          >
+            Cancel
+          </button>
+        </div>
+      </AppDialog>
 
       {/* Info */}
       <BentoCard className="bg-purple-500/5 border-purple-500/20">

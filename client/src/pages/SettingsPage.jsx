@@ -50,7 +50,7 @@ import IdBadge from '../components/ui/IdBadge';
 const SubscriptionCard = lazy(() => import('../components/subscription/SubscriptionCard'));
 import { getEffectiveTier } from '../utils/subscriptionUtils';
 import { SettingsSkeleton } from '../components/ui/Skeletons';
-import useScrollLock from '../hooks/useScrollLock';
+import AppDialog from '../components/ui/AppDialog';
 
 const SettingsPage = () => {
   const { setUser } = useAuth();
@@ -127,7 +127,6 @@ const SettingsPage = () => {
     sessionName: '',
     action: null,
   });
-  useScrollLock(confirmModal.isOpen);
   const [editingSession, setEditingSession] = useState(null);
   const [editingName, setEditingName] = useState('');
   const [usernameStatus, setUsernameStatus] = useState('idle'); // idle | checking | available | taken | invalid | reserved
@@ -528,7 +527,7 @@ const SettingsPage = () => {
       <div className="relative mx-auto w-full group">
         {/* Left Arrow (Mobile/Desktop if needed) */}
         <div
-          className={`absolute left-0 top-0 bottom-1 z-10 flex items-center px-1 bg-gradient-to-r from-gray-900 via-gray-900/80 to-transparent transition-opacity duration-300 ${!showLeftArrow ? 'opacity-0 pointer-events-none' : 'opacity-100'}`}
+          className={`absolute left-0 top-0 bottom-1 z-10 flex items-center pl-0.5 pr-5 bg-gradient-to-r from-gray-950 via-gray-950/95 to-transparent transition-opacity duration-300 ${!showLeftArrow ? 'opacity-0 pointer-events-none' : 'opacity-100'}`}
         >
           <button
             onClick={() => scrollTabs('left')}
@@ -1110,24 +1109,24 @@ const SettingsPage = () => {
         <div className="space-y-6">
           {/* Active Sessions */}
           <div
-            className="rounded-2xl transition-colors duration-300 p-6"
+            className="rounded-2xl transition-colors duration-300 p-4 sm:p-6 overflow-hidden"
             style={{ backgroundColor: 'var(--glass-bg)', border: '1px solid var(--glass-border)' }}
           >
-            <div className="flex items-center justify-between mb-6">
-              <div>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-6">
+              <div className="min-w-0">
                 <h3 className="text-lg font-semibold text-white flex items-center gap-2">
-                  <Monitor size={20} className="text-green-400" />
+                  <Monitor size={20} className="text-green-400 shrink-0" />
                   Active Sessions
                 </h3>
                 <p className="text-gray-400 text-sm mt-1">
                   Manage your active login sessions across devices
                 </p>
               </div>
-              <div className="flex gap-2">
+              <div className="flex items-center gap-2 shrink-0 self-end sm:self-auto">
                 <button
                   onClick={fetchSessions}
                   disabled={sessionsLoading}
-                  className="p-2 bg-gray-800 hover:bg-gray-700 rounded-lg transition-colors"
+                  className="p-2 bg-gray-800 hover:bg-gray-700 rounded-lg transition-colors shrink-0"
                   title="Refresh sessions"
                 >
                   <RefreshCw
@@ -1139,12 +1138,12 @@ const SettingsPage = () => {
                   <button
                     onClick={confirmTerminateAll}
                     disabled={terminatingAll}
-                    className="flex items-center gap-2 px-3 py-2 bg-red-500/10 hover:bg-red-500/20 border border-red-500/30 text-red-400 text-sm rounded-lg transition-colors"
+                    className="flex items-center gap-2 px-3 py-2 bg-red-500/10 hover:bg-red-500/20 border border-red-500/30 text-red-400 text-sm rounded-lg transition-colors whitespace-nowrap shrink-0"
                   >
                     {terminatingAll ? (
-                      <Loader2 size={14} className="animate-spin" />
+                      <Loader2 size={14} className="animate-spin shrink-0" />
                     ) : (
-                      <LogOut size={14} />
+                      <LogOut size={14} className="shrink-0" />
                     )}
                     Logout Others
                   </button>
@@ -1179,9 +1178,9 @@ const SettingsPage = () => {
                           : 'bg-gray-800/50 border-gray-700/50 hover:border-gray-600'
                     }`}
                   >
-                    <div className="flex items-start justify-between gap-4">
-                      <div className="flex items-start gap-3">
-                        <div className="p-2 bg-gray-700/50 rounded-lg">
+                    <div className="flex items-start justify-between gap-2 sm:gap-4 min-w-0">
+                      <div className="flex items-start gap-2.5 sm:gap-3 flex-1 min-w-0">
+                        <div className="p-2 bg-gray-700/50 rounded-lg shrink-0">
                           {getDeviceIcon(session.deviceInfo?.device)}
                         </div>
                         <div className="flex-1 min-w-0">
@@ -1279,9 +1278,9 @@ const SettingsPage = () => {
                               {session.deviceInfo.deviceModel}
                             </p>
                           )}
-                          <div className="flex items-center gap-4 mt-1 text-sm text-gray-500 flex-wrap">
-                            <span className="flex items-center gap-1">
-                              <MapPin size={12} />
+                          <div className="flex items-center gap-x-3 gap-y-1 mt-1 text-xs sm:text-sm text-gray-500 flex-wrap min-w-0">
+                            <span className="flex items-center gap-1 min-w-0 break-all">
+                              <MapPin size={12} className="shrink-0" />
                               {formatPreferredIP(session.ipAddress) || 'Unknown IP'}
                             </span>
                             <span className="flex items-center gap-1">
@@ -1359,60 +1358,65 @@ const SettingsPage = () => {
           </div>
         </div>
       )}
-      {/* Confirmation Modal */}
-      {confirmModal.isOpen && (
+      {/* Confirmation Modal (top-layer AppDialog) */}
+      <AppDialog
+        isOpen={confirmModal.isOpen}
+        onClose={() =>
+          setConfirmModal({ isOpen: false, sessionId: null, sessionName: '', action: null })
+        }
+        titleId="session-confirm-modal-title"
+        maxWidthClass="max-w-md"
+      >
         <div
-          className="fixed inset-0 bg-black/80 sm:bg-black/60 sm:backdrop-blur-sm flex items-center justify-center z-50 p-4 touch-none"
-          onClick={() => setConfirmModal((prev) => ({ ...prev, isOpen: false }))}
+          data-modal-content
+          className="bg-gray-900 rounded-2xl border border-gray-700/60 p-6 w-full max-h-[90dvh] overflow-y-auto overscroll-contain shadow-2xl"
         >
-          <div
-            data-modal-content
-            className="glass-dark rounded-2xl border border-gray-700/50 p-6 max-w-md w-full max-h-[90dvh] overflow-y-auto overscroll-contain"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between mb-4">
-              <div className="flex items-center gap-3">
-                <div className="p-2 bg-red-500/20 rounded-lg">
-                  <AlertTriangle size={24} className="text-red-400" />
-                </div>
-                <h3 className="text-lg font-semibold text-white">
-                  {confirmModal.action === 'all' ? 'Logout Other Devices?' : 'End Session?'}
-                </h3>
+          <div className="flex items-center justify-between mb-4">
+            <div className="flex items-center gap-3">
+              <div className="p-2 bg-red-500/20 rounded-lg shrink-0">
+                <AlertTriangle size={24} className="text-red-400" />
               </div>
-              <button
-                onClick={() =>
-                  setConfirmModal({ isOpen: false, sessionId: null, sessionName: '', action: null })
-                }
-                className="p-1 hover:bg-gray-700 rounded-lg transition-colors"
-              >
-                <X size={20} className="text-gray-400" />
-              </button>
+              <h3 id="session-confirm-modal-title" className="text-lg font-semibold text-white">
+                {confirmModal.action === 'all' ? 'Logout Other Devices?' : 'End Session?'}
+              </h3>
             </div>
-            <p className="text-gray-400 mb-6">
-              {confirmModal.action === 'all'
-                ? `This will terminate ${confirmModal.sessionName} and log them out immediately.`
-                : `This will end the session on ${confirmModal.sessionName} and log it out immediately.`}
-            </p>
-            <div className="flex gap-3 justify-end">
-              <button
-                onClick={() =>
-                  setConfirmModal({ isOpen: false, sessionId: null, sessionName: '', action: null })
-                }
-                className="px-4 py-2 bg-gray-700 hover:bg-gray-600 text-white rounded-lg transition-colors"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={executeTerminate}
-                className="px-4 py-2 bg-red-500 hover:bg-red-600 text-white rounded-lg transition-colors flex items-center gap-2"
-              >
-                <LogOut size={16} />
-                {confirmModal.action === 'all' ? 'Logout All' : 'End Session'}
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={() =>
+                setConfirmModal({ isOpen: false, sessionId: null, sessionName: '', action: null })
+              }
+              aria-label="Close"
+              className="p-1 hover:bg-gray-700 rounded-lg transition-colors"
+            >
+              <X size={20} className="text-gray-400" />
+            </button>
+          </div>
+          <p className="text-gray-400 mb-6">
+            {confirmModal.action === 'all'
+              ? `This will terminate ${confirmModal.sessionName} and log them out immediately.`
+              : `This will end the session on ${confirmModal.sessionName} and log it out immediately.`}
+          </p>
+          <div className="flex gap-3 justify-end">
+            <button
+              type="button"
+              onClick={() =>
+                setConfirmModal({ isOpen: false, sessionId: null, sessionName: '', action: null })
+              }
+              className="px-4 py-2 bg-gray-700 hover:bg-gray-600 text-white rounded-lg transition-colors"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={executeTerminate}
+              className="px-4 py-2 bg-red-500 hover:bg-red-600 text-white rounded-lg transition-colors flex items-center gap-2"
+            >
+              <LogOut size={16} />
+              {confirmModal.action === 'all' ? 'Logout All' : 'End Session'}
+            </button>
           </div>
         </div>
-      )}
+      </AppDialog>
     </div>
   );
 };
