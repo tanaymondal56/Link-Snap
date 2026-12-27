@@ -1,5 +1,4 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
-import { useSearchParams } from 'react-router';
+import { useState, useEffect, useCallback } from 'react';
 import {
   Settings,
   Mail,
@@ -20,38 +19,16 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 import BentoCard from '../../components/admin-console/ui/BentoCard';
+import { SettingsSkeleton } from '../../components/ui/Skeletons';
 import api from '../../api/axios';
 import showToast from '../../utils/toastUtils';
 
 import { useAuth } from '../../context/AuthContext';
 import { useConfirm } from '../../context/ConfirmContext';
 
-const ADVANCED_FLAGS_KEY = 'ls_admin_advanced_flags';
-
-const readAdvancedFlagsUnlocked = () => {
-  try {
-    return sessionStorage.getItem(ADVANCED_FLAGS_KEY) === 'true';
-  } catch {
-    return false;
-  }
-};
-
-const writeAdvancedFlagsUnlocked = (unlocked) => {
-  try {
-    if (unlocked) {
-      sessionStorage.setItem(ADVANCED_FLAGS_KEY, 'true');
-    } else {
-      sessionStorage.removeItem(ADVANCED_FLAGS_KEY);
-    }
-  } catch {
-    // Ignore storage errors
-  }
-};
-
 const AdminSettings = () => {
   const confirm = useConfirm();
   const { isAuthChecking } = useAuth();
-  const [searchParams, setSearchParams] = useSearchParams();
   const [loading, setLoading] = useState(true);
   const [settings, setSettings] = useState({
     requireEmailVerification: true,
@@ -60,43 +37,7 @@ const AdminSettings = () => {
     turnstileSecretConfigured: false,
     turnstileSiteKeyConfigured: false,
   });
-  const [showAdvancedFlags, setShowAdvancedFlags] = useState(
-    () => searchParams.get('advanced') === '1' || readAdvancedFlagsUnlocked()
-  );
   const [togglingTurnstile, setTogglingTurnstile] = useState(false);
-  const headerClickTimestampsRef = useRef([]);
-
-  useEffect(() => {
-    if (searchParams.get('advanced') === '1') {
-      writeAdvancedFlagsUnlocked(true);
-      setShowAdvancedFlags(true);
-    }
-  }, [searchParams]);
-
-  const handleHeaderTitleClick = () => {
-    const now = Date.now();
-    const recent = headerClickTimestampsRef.current.filter((ts) => now - ts <= 3000);
-    recent.push(now);
-    headerClickTimestampsRef.current = recent;
-    if (recent.length >= 5) {
-      headerClickTimestampsRef.current = [];
-      writeAdvancedFlagsUnlocked(true);
-      if (!showAdvancedFlags) {
-        setShowAdvancedFlags(true);
-        showToast.info('Hidden / Experimental Flags unlocked');
-      }
-    }
-  };
-
-  const handleHideAdvancedFlags = () => {
-    writeAdvancedFlagsUnlocked(false);
-    setShowAdvancedFlags(false);
-    if (searchParams.has('advanced')) {
-      const nextParams = new URLSearchParams(searchParams);
-      nextParams.delete('advanced');
-      setSearchParams(nextParams, { replace: true });
-    }
-  };
 
   const handleToggleTurnstile = async () => {
     const currentlyEnabled = Boolean(settings.turnstileAnonEnabled);
@@ -147,15 +88,16 @@ const AdminSettings = () => {
   const [testerSearch, setTesterSearch] = useState('');
   const [deletingTesterId, setDeletingTesterId] = useState(null);
 
-  const fetchTesters = useCallback(async () => {
+  const fetchTesters = useCallback(async (signal) => {
     try {
-      const { data } = await api.get('/admin/testers');
+      const { data } = await api.get('/admin/testers', signal ? { signal } : undefined);
       setTesters(data.testers || []);
     } catch (err) {
+      if (err?.name === 'CanceledError' || err?.code === 'ERR_CANCELED') return;
       console.error('Failed to load testers:', err);
       showToast.error(err.response?.data?.message || 'Failed to load authorized testers');
     } finally {
-      setTestersLoading(false);
+      if (!signal?.aborted) setTestersLoading(false);
     }
   }, []);
 
@@ -205,9 +147,9 @@ const AdminSettings = () => {
     }
   };
 
-  const fetchSettings = useCallback(async () => {
+  const fetchSettings = useCallback(async (signal) => {
     try {
-      const { data } = await api.get('/admin/settings');
+      const { data } = await api.get('/admin/settings', signal ? { signal } : undefined);
       setSettings(data);
       if (data.emailUsername) {
         setEmailForm({
@@ -220,10 +162,11 @@ const AdminSettings = () => {
         });
       }
     } catch (error) {
+      if (error?.name === 'CanceledError' || error?.code === 'ERR_CANCELED') return;
       console.error(error);
       showToast.error('Failed to load settings');
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) setLoading(false);
     }
   }, []);
 
@@ -231,8 +174,10 @@ const AdminSettings = () => {
     // Wait for auth check to complete (ensure token is ready)
     if (isAuthChecking) return;
 
-    fetchSettings();
-    fetchTesters();
+    const controller = new AbortController();
+    fetchSettings(controller.signal);
+    fetchTesters(controller.signal);
+    return () => controller.abort();
   }, [isAuthChecking, fetchSettings, fetchTesters]);
 
   const handleToggleVerification = async () => {
@@ -306,21 +251,14 @@ const AdminSettings = () => {
   };
 
   if (loading) {
-    return (
-      <div className="flex items-center justify-center min-h-[400px]">
-        <div className="animate-spin rounded-full h-8 w-8 border-t-2 border-b-2 border-blue-500"></div>
-      </div>
-    );
+    return <SettingsSkeleton />;
   }
 
   return (
     <div className="space-y-6">
       <div className="flex items-center justify-between mb-6">
         <div>
-          <h1
-            onClick={handleHeaderTitleClick}
-            className="text-3xl font-bold bg-clip-text text-transparent bg-gradient-to-r from-white to-gray-400 select-none cursor-default"
-          >
+          <h1 className="text-3xl font-bold bg-clip-text text-transparent bg-gradient-to-r from-white to-gray-400">
             System Settings
           </h1>
           <p className="text-gray-400 mt-1">System configuration and preferences</p>
@@ -470,112 +408,94 @@ const AdminSettings = () => {
           </div>
         </BentoCard>
 
-        {/* Hidden / Experimental Flags (revealed via 5 clicks on title in 3s or ?advanced=1) */}
-        {showAdvancedFlags && (
-          <BentoCard
-            title="Hidden / Experimental Flags"
-            icon={Shield}
-            variant="default"
-            className="col-span-1 lg:col-span-2 border-amber-500/20"
-          >
-            <div className="mt-2 space-y-4">
-              <div className="flex items-center justify-between gap-3">
-                <p className="text-xs text-gray-400">
-                  Unlocked for this browser tab. Toggle experimental security controls below.
-                </p>
+        {/* Bot Protection (Cloudflare Turnstile) */}
+        <BentoCard
+          title="Bot Protection (Cloudflare Turnstile)"
+          icon={Shield}
+          variant="default"
+          className="col-span-1 lg:col-span-2"
+        >
+          <div className="mt-4 space-y-4">
+            <div className="p-4 rounded-xl bg-white/5 border border-white/10 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="space-y-1">
+                  <h3 className="font-medium text-white flex items-center gap-2">
+                    Cloudflare Turnstile (Anonymous Shortening)
+                  </h3>
+                  <p className="text-sm text-gray-400">
+                    Require a Cloudflare Turnstile challenge for guest (logged-out) URL shortening on the landing page. Signed-in users are unaffected.
+                  </p>
+                </div>
                 <button
                   type="button"
-                  onClick={handleHideAdvancedFlags}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-white/5 hover:bg-white/10 text-gray-300 hover:text-white border border-white/10 transition-colors shrink-0"
+                  role="switch"
+                  aria-checked={Boolean(settings.turnstileAnonEnabled)}
+                  onClick={handleToggleTurnstile}
+                  disabled={
+                    togglingTurnstile ||
+                    (!settings.turnstileAnonEnabled &&
+                      !(
+                        settings.turnstileSecretConfigured &&
+                        settings.turnstileSiteKeyConfigured
+                      ))
+                  }
+                  className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 focus:ring-offset-gray-900 disabled:opacity-40 disabled:cursor-not-allowed ${
+                    settings.turnstileAnonEnabled ? 'bg-blue-600' : 'bg-gray-700'
+                  }`}
                 >
-                  <EyeOff size={14} />
-                  Hide
+                  <span
+                    className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
+                      settings.turnstileAnonEnabled ? 'translate-x-6' : 'translate-x-1'
+                    }`}
+                  />
                 </button>
               </div>
-              <div className="p-4 rounded-xl bg-white/5 border border-white/10 space-y-4">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                  <div className="space-y-1">
-                    <h3 className="font-medium text-white flex items-center gap-2">
-                      Cloudflare Turnstile (Anonymous Shortening)
-                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-amber-500/15 text-amber-300 border border-amber-500/30">
-                        Experimental
-                      </span>
-                    </h3>
-                    <p className="text-sm text-gray-400">
-                      Require a Cloudflare Turnstile challenge for guest (logged-out) URL shortening on the landing page. Signed-in users are unaffected.
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={Boolean(settings.turnstileAnonEnabled)}
-                    onClick={handleToggleTurnstile}
-                    disabled={
-                      togglingTurnstile ||
-                      (!settings.turnstileAnonEnabled &&
-                        !(
-                          settings.turnstileSecretConfigured &&
-                          settings.turnstileSiteKeyConfigured
-                        ))
-                    }
-                    className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-amber-500 focus:ring-offset-2 focus:ring-offset-gray-900 disabled:opacity-40 disabled:cursor-not-allowed ${
-                      settings.turnstileAnonEnabled ? 'bg-amber-500' : 'bg-gray-700'
-                    }`}
-                  >
-                    <span
-                      className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
-                        settings.turnstileAnonEnabled ? 'translate-x-6' : 'translate-x-1'
-                      }`}
-                    />
-                  </button>
-                </div>
 
-                {/* Server Env Key Readiness Badges */}
-                <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-white/5 text-xs">
-                  <span className="text-gray-500 font-medium mr-1">Server Keys:</span>
-                  <span
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border font-mono ${
-                      settings.turnstileSiteKeyConfigured
-                        ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/20'
-                        : 'bg-red-500/10 text-red-300 border-red-500/20'
-                    }`}
-                  >
-                    {settings.turnstileSiteKeyConfigured ? (
-                      <CheckCircle size={12} />
-                    ) : (
-                      <AlertTriangle size={12} />
-                    )}
-                    TURNSTILE_SITE_KEY: {settings.turnstileSiteKeyConfigured ? 'Configured' : 'Missing'}
-                  </span>
-                  <span
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border font-mono ${
-                      settings.turnstileSecretConfigured
-                        ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/20'
-                        : 'bg-red-500/10 text-red-300 border-red-500/20'
-                    }`}
-                  >
-                    {settings.turnstileSecretConfigured ? (
-                      <CheckCircle size={12} />
-                    ) : (
-                      <AlertTriangle size={12} />
-                    )}
-                    TURNSTILE_SECRET_KEY: {settings.turnstileSecretConfigured ? 'Configured' : 'Missing'}
-                  </span>
-                </div>
-
-                {!(settings.turnstileSecretConfigured && settings.turnstileSiteKeyConfigured) && (
-                  <p className="text-xs text-amber-300/80 flex items-start gap-2 bg-amber-500/10 border border-amber-500/20 rounded-lg p-3">
-                    <AlertTriangle size={14} className="shrink-0 mt-0.5" />
-                    <span>
-                      Set both <code className="font-mono text-amber-200">TURNSTILE_SITE_KEY</code> and{' '}
-                      <code className="font-mono text-amber-200">TURNSTILE_SECRET_KEY</code> in your server environment / K8s secret before turning this flag ON.
-                    </span>
-                  </p>
-                )}
+              {/* Server Env Key Readiness Badges */}
+              <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-white/5 text-xs">
+                <span className="text-gray-500 font-medium mr-1">Server Keys:</span>
+                <span
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border font-mono ${
+                    settings.turnstileSiteKeyConfigured
+                      ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/20'
+                      : 'bg-red-500/10 text-red-300 border-red-500/20'
+                  }`}
+                >
+                  {settings.turnstileSiteKeyConfigured ? (
+                    <CheckCircle size={12} />
+                  ) : (
+                    <AlertTriangle size={12} />
+                  )}
+                  TURNSTILE_SITE_KEY: {settings.turnstileSiteKeyConfigured ? 'Configured' : 'Missing'}
+                </span>
+                <span
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border font-mono ${
+                    settings.turnstileSecretConfigured
+                      ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/20'
+                      : 'bg-red-500/10 text-red-300 border-red-500/20'
+                  }`}
+                >
+                  {settings.turnstileSecretConfigured ? (
+                    <CheckCircle size={12} />
+                  ) : (
+                    <AlertTriangle size={12} />
+                  )}
+                  TURNSTILE_SECRET_KEY: {settings.turnstileSecretConfigured ? 'Configured' : 'Missing'}
+                </span>
               </div>
+
+              {!(settings.turnstileSecretConfigured && settings.turnstileSiteKeyConfigured) && (
+                <p className="text-xs text-amber-300/80 flex items-start gap-2 bg-amber-500/10 border border-amber-500/20 rounded-lg p-3">
+                  <AlertTriangle size={14} className="shrink-0 mt-0.5" />
+                  <span>
+                    Set both <code className="font-mono text-amber-200">TURNSTILE_SITE_KEY</code> and{' '}
+                    <code className="font-mono text-amber-200">TURNSTILE_SECRET_KEY</code> in your server environment / K8s secret before turning this ON.
+                  </span>
+                </p>
+              )}
             </div>
-          </BentoCard>
-        )}
+          </div>
+        </BentoCard>
 
         {/* Email Configuration */}
         <BentoCard title="Email Configuration" icon={Mail} variant="default" className="row-span-2">

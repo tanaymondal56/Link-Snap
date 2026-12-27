@@ -22,6 +22,7 @@ import { useConfirm } from '../../context/ConfirmContext';
 import { formatDateTime } from '../../utils/dateUtils';
 
 import { useAuth } from '../../context/AuthContext';
+import { AdminTableSkeleton } from '../../components/ui/Skeletons';
 
 const typeConfig = {
   feature_request: { label: 'Feature Request', icon: Lightbulb, color: 'text-purple-400', bg: 'bg-purple-500/20' },
@@ -98,7 +99,7 @@ const AdminFeedback = () => {
   }, []);
 
   // Fetch Active Feedback
-  const fetchActiveFeedback = useCallback(async () => {
+  const fetchActiveFeedback = useCallback(async (signal) => {
     setLoadingActive(true);
     try {
       const params = { page: activePage, limit: 20, status: 'active' };
@@ -114,19 +115,20 @@ const AdminFeedback = () => {
       if (sortBy === 'votes') params.sort = 'votes';
       else if (sortBy === 'oldest') params.sort = 'oldest';
       
-      const { data } = await api.get('/admin/feedback', { params });
+      const { data } = await api.get('/admin/feedback', { params, ...(signal ? { signal } : {}) });
       setActiveFeedback(data.feedback);
       setActiveTotalPages(data.pages);
     } catch (error) {
+      if (error?.name === 'CanceledError' || error?.code === 'ERR_CANCELED') return;
       console.error('Failed to fetch active feedback:', error);
       showToast.error('Failed to load feedback');
     } finally {
-      setLoadingActive(false);
+      if (!signal?.aborted) setLoadingActive(false);
     }
   }, [activePage, search, filterType, filterStatus, sortBy]);
 
   // Fetch Resolved Feedback (only if shown)
-  const fetchResolvedFeedback = useCallback(async () => {
+  const fetchResolvedFeedback = useCallback(async (signal) => {
     if (!showResolved) return;
     setLoadingResolved(true);
     try {
@@ -138,41 +140,46 @@ const AdminFeedback = () => {
       if (sortBy === 'votes') params.sort = 'votes';
       else if (sortBy === 'oldest') params.sort = 'oldest';
       
-      const { data } = await api.get('/admin/feedback', { params });
+      const { data } = await api.get('/admin/feedback', { params, ...(signal ? { signal } : {}) });
       setResolvedFeedback(data.feedback);
       setResolvedTotalPages(data.pages);
     } catch (error) {
+      if (error?.name === 'CanceledError' || error?.code === 'ERR_CANCELED') return;
       console.error('Failed to fetch resolved feedback:', error);
     } finally {
-      setLoadingResolved(false);
+      if (!signal?.aborted) setLoadingResolved(false);
     }
   }, [resolvedPage, search, filterType, sortBy, showResolved]);
 
-  const fetchStats = async () => {
+  const fetchStats = async (signal) => {
     try {
-      const { data } = await api.get('/admin/feedback/stats');
+      const { data } = await api.get('/admin/feedback/stats', signal ? { signal } : undefined);
       setStats(data);
     } catch (error) {
+      if (error?.name === 'CanceledError' || error?.code === 'ERR_CANCELED') return;
       console.error('Failed to fetch stats:', error);
     }
   };
 
   useEffect(() => {
-    if (!isAuthChecking) {
-      fetchActiveFeedback();
-    }
+    if (isAuthChecking) return;
+    const controller = new AbortController();
+    fetchActiveFeedback(controller.signal);
+    return () => controller.abort();
   }, [fetchActiveFeedback, isAuthChecking]);
 
   useEffect(() => {
-    if (!isAuthChecking) {
-      fetchResolvedFeedback();
-    }
+    if (isAuthChecking) return;
+    const controller = new AbortController();
+    fetchResolvedFeedback(controller.signal);
+    return () => controller.abort();
   }, [fetchResolvedFeedback, isAuthChecking]);
 
   useEffect(() => {
-    if (!isAuthChecking) {
-      fetchStats();
-    }
+    if (isAuthChecking) return;
+    const controller = new AbortController();
+    fetchStats(controller.signal);
+    return () => controller.abort();
   }, [isAuthChecking]);
 
   // Generic Update Handler
@@ -424,7 +431,7 @@ const AdminFeedback = () => {
         </h2>
         
         {loadingActive ? (
-          <div className="flex justify-center py-20"><Loader2 className="w-8 h-8 text-purple-400 animate-spin" /></div>
+          <AdminTableSkeleton rows={5} />
         ) : activeFeedback.length === 0 ? (
           <div className="text-center py-10 bg-gray-800/30 rounded-2xl border border-gray-700/50 text-gray-400">
             No active feedback found.

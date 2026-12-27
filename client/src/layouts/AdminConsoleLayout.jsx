@@ -1,6 +1,7 @@
 import { Outlet, Navigate, Link } from 'react-router';
 import AdminSidebar from '../components/admin-console/AdminSidebar';
 import { useAuth } from '../context/AuthContext';
+import { AdminOverviewSkeleton } from '../components/ui/Skeletons';
 import {
   Menu,
   Bell,
@@ -51,8 +52,8 @@ const AdminConsoleLayout = () => {
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-gray-950 flex items-center justify-center">
-        <div className="animate-spin rounded-full h-12 w-12 border-t-2 border-b-2 border-blue-500"></div>
+      <div className="min-h-screen bg-gray-950 p-6 lg:p-10 max-w-7xl mx-auto">
+        <AdminOverviewSkeleton />
       </div>
     );
   }

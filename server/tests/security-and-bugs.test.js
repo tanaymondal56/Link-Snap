@@ -16,6 +16,8 @@ import { extractReferrerHost } from '../services/analyticsService.js';
 import { safeCsvCell, parseAnalyticsDateRange } from '../controllers/analyticsController.js';
 import { resolveLemonSqueezyVariant } from '../controllers/webhookProcessor.js';
 import { verifyTurnstileToken } from '../utils/turnstile.js';
+import { getRealUserIP } from '../middleware/strictProxyGate.js';
+import { isCloudflareEgressIP } from '../utils/ipUtils.js';
 import Url from '../models/Url.js';
 import Settings from '../models/Settings.js';
 
@@ -468,5 +470,51 @@ describe('Phase 3 Cloudflare Turnstile verification & Url.qrCode cleanup', () =>
   it('removes dead Url.qrCode field and defaults Settings.turnstileAnonEnabled to false', () => {
     assert.equal(Url.schema.path('qrCode'), undefined);
     assert.equal(Settings.schema.path('turnstileAnonEnabled')?.options?.default, false);
+  });
+});
+
+describe('True client IP extraction behind Cloudflare Pages BFF', () => {
+  const prevBffSecret = process.env.BFF_SECRET;
+
+  afterEach(() => {
+    if (prevBffSecret === undefined) delete process.env.BFF_SECRET;
+    else process.env.BFF_SECRET = prevBffSecret;
+  });
+
+  it('detects Cloudflare IPv4 and IPv6 egress CIDRs without matching normal user IPs', () => {
+    assert.equal(isCloudflareEgressIP('2a06:98c0:3600::103'), true);
+    assert.equal(isCloudflareEgressIP('2606:4700:4700::1111'), true);
+    assert.equal(isCloudflareEgressIP('172.70.114.25'), true);
+    assert.equal(isCloudflareEgressIP('162.158.165.42'), true);
+    assert.equal(isCloudflareEgressIP('203.0.113.42'), false);
+    assert.equal(isCloudflareEgressIP('49.36.120.15'), false);
+  });
+
+  it('prioritizes cf-visitor-ip for cryptographically authenticated Pages BFF requests', () => {
+    process.env.BFF_SECRET = 'super-secret-bff-token-for-unit-test';
+    const req = {
+      socket: { remoteAddress: '::ffff:10.42.0.18' },
+      headers: {
+        'x-linksnap-bff': 'true',
+        'x-linksnap-bff-secret': 'super-secret-bff-token-for-unit-test',
+        'cf-connecting-ip': '172.70.114.25', // CF Worker egress IP overwriting cf-connecting-ip
+        'cf-visitor-ip': '49.36.120.15', // True browser IP captured by Pages BFF
+      },
+    };
+    assert.equal(getRealUserIP(req), '49.36.120.15');
+  });
+
+  it('ignores spoofed cf-visitor-ip and cf-connecting-ip from untrusted direct sockets', () => {
+    process.env.BFF_SECRET = 'super-secret-bff-token-for-unit-test';
+    const req = {
+      socket: { remoteAddress: '198.51.100.77' },
+      headers: {
+        'x-linksnap-bff': 'true',
+        'x-linksnap-bff-secret': 'super-secret-bff-token-for-unit-test',
+        'cf-connecting-ip': '127.0.0.1',
+        'cf-visitor-ip': '49.36.120.15',
+      },
+    };
+    assert.equal(getRealUserIP(req), '198.51.100.77');
   });
 });

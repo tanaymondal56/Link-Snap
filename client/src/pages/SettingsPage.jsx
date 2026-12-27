@@ -914,8 +914,16 @@ const SettingsPage = () => {
       {activeTab === 'subscription' && (
         <Suspense
           fallback={
-            <div className="glass-dark p-6 rounded-2xl border border-white/5 h-96 flex items-center justify-center">
-              <div className="animate-spin rounded-full h-8 w-8 border-t-2 border-b-2 border-purple-500"></div>
+            <div className="glass-dark p-6 rounded-2xl border border-white/5 h-96 space-y-5">
+              <div className="flex items-center justify-between">
+                <div className="skeleton h-6 w-40 rounded-lg bg-white/5" />
+                <div className="skeleton h-6 w-20 rounded-full bg-white/5" />
+              </div>
+              <div className="skeleton h-20 w-full rounded-xl bg-white/5" />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="skeleton h-24 rounded-xl bg-white/5" />
+                <div className="skeleton h-24 rounded-xl bg-white/5" />
+              </div>
             </div>
           }
         >
@@ -1143,8 +1151,16 @@ const SettingsPage = () => {
             </div>
 
             {sessionsLoading && sessions.length === 0 ? (
-              <div className="flex items-center justify-center py-8">
-                <Loader2 size={24} className="animate-spin text-gray-400" />
+              <div className="space-y-3 py-2">
+                {[1, 2].map((n) => (
+                  <div key={n} className="p-4 rounded-xl border border-white/5 bg-white/[0.02] flex items-center justify-between gap-4">
+                    <div className="space-y-2 flex-1">
+                      <div className="skeleton h-4 w-44 rounded bg-white/5" />
+                      <div className="skeleton h-3 w-64 max-w-full rounded bg-white/5" />
+                    </div>
+                    <div className="skeleton h-8 w-20 rounded-lg bg-white/5" />
+                  </div>
+                ))}
               </div>
             ) : sessions.length === 0 ? (
               <p className="text-gray-500 text-center py-4">No active sessions found</p>

@@ -173,7 +173,7 @@ const createRedisStore = (prefix) => {
 
 export const apiLimiter = rateLimit({
     windowMs: 15 * 60 * 1000, // 15 minutes
-    max: 100,
+    max: 300, // SPA + Admin Console make 4-8 API calls per page; sensitive routes have dedicated tighter limiters
     store: createRedisStore('api'),
     keyGenerator: (req) => getUserIP(req),
     validate: { keyGeneratorIpFallback: false },

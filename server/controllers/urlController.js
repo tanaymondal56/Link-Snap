@@ -22,6 +22,7 @@ import { queueClickIncrement } from '../services/clickStatsService.js';
 import { getPreviewUnlockToken } from '../utils/urlSecurity.js';
 import { isInternalDomain } from './redirectController.js';
 import { verifyTurnstileToken } from '../utils/turnstile.js';
+import { getUserIP } from '../middleware/strictProxyGate.js';
 
 // Extract domain from URL (safe - no network request)
 const extractDomain = (url) => {
@@ -152,7 +153,7 @@ const createShortUrl = async (req, res, next) => {
                         message: 'Please complete the security verification challenge.',
                     });
                 }
-                const verification = await verifyTurnstileToken(turnstileToken, req.ip);
+                const verification = await verifyTurnstileToken(turnstileToken, getUserIP(req));
                 if (!verification.success) {
                     return res.status(403).json({
                         message: 'Security verification failed. Please retry the challenge.',

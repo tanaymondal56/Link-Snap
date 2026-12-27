@@ -120,12 +120,20 @@ const RedeemPage = () => {
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-gray-950 flex flex-col items-center justify-center gap-4 p-4">
-        <div className="w-12 h-12 bg-gradient-to-br from-blue-500 to-purple-600 rounded-2xl flex items-center justify-center shadow-lg shadow-blue-500/20 animate-pulse">
-          <Gift className="text-white" size={24} />
+      <div className="min-h-screen bg-gray-950 flex items-center justify-center p-4 sm:p-6 md:p-8 py-12">
+        <div className="w-full max-w-lg space-y-6 animate-fade-in" role="status" aria-live="polite">
+          <div className="flex flex-col items-center gap-3">
+            <div className="skeleton w-12 h-12 rounded-2xl bg-white/5" />
+            <div className="skeleton h-8 w-64 rounded-xl bg-white/5" />
+            <div className="skeleton h-4 w-52 rounded-lg bg-white/5" />
+          </div>
+          <div className="glass-dark rounded-3xl border border-white/10 p-6 sm:p-8 space-y-5">
+            <div className="skeleton h-4 w-28 rounded bg-white/5" />
+            <div className="skeleton h-12 w-full rounded-xl bg-white/5" />
+            <div className="skeleton h-12 w-full rounded-xl bg-white/5" />
+          </div>
+          <span className="sr-only">Loading LinkSnap Redeem...</span>
         </div>
-        <Loader2 className="animate-spin text-blue-500 w-8 h-8" />
-        <p className="text-gray-400 text-sm">Loading LinkSnap Redeem...</p>
       </div>
     );
   }

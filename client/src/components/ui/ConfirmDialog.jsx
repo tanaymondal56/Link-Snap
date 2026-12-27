@@ -112,8 +112,12 @@ export const ConfirmDialog = ({
         dlg.classList.remove('closing');
         if (dlg.open) dlg.close();
       };
-      closeListenerRef.current = finish;
-      dlg.addEventListener('transitionend', finish);
+      const onTransitionEnd = (e) => {
+        if (e.target !== dlg) return;
+        finish();
+      };
+      closeListenerRef.current = onTransitionEnd;
+      dlg.addEventListener('transitionend', onTransitionEnd);
       closeTimerRef.current = setTimeout(finish, 350);
     }
 

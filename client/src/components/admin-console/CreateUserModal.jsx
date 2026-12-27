@@ -68,17 +68,25 @@ const CreateUserModal = ({ isOpen, onClose, onUserCreated }) => {
       return;
     }
     setUsernameStatus('checking');
+    const controller = new AbortController();
     const timeoutId = setTimeout(async () => {
       try {
-        const { data } = await api.get(`/auth/check-username/${form.username}`);
+        const { data } = await api.get(
+          `/auth/check-username/${encodeURIComponent(form.username)}`,
+          { signal: controller.signal }
+        );
         setUsernameStatus(
           data.available ? 'available' : data.reason === 'reserved' ? 'reserved' : 'taken'
         );
-      } catch {
+      } catch (err) {
+        if (err?.name === 'CanceledError' || err?.code === 'ERR_CANCELED') return;
         setUsernameStatus('idle');
       }
     }, 300);
-    return () => clearTimeout(timeoutId);
+    return () => {
+      clearTimeout(timeoutId);
+      controller.abort();
+    };
   }, [form.username]);
 
   // Escape key to close modal

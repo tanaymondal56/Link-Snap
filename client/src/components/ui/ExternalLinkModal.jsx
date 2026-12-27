@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback } from 'react';
 import { ExternalLink, ShieldAlert, Copy, Check, X } from 'lucide-react';
 import copyToClipboard from '../../utils/clipboard';
 import { ExternalLinkContext } from '../../context/ExternalLinkContext';
+import AppDialog from './AppDialog';
 
 export const ExternalLinkModal = ({ isOpen, onClose, url, onProceed }) => {
   const [copied, setCopied] = useState(false);
@@ -13,17 +14,7 @@ export const ExternalLinkModal = ({ isOpen, onClose, url, onProceed }) => {
     }
   }, [isOpen]);
 
-  useEffect(() => {
-    const handleKeyDown = (e) => {
-      if (e.key === 'Escape' && isOpen) {
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, onClose]);
-
-  if (!isOpen || !url) return null;
+  if (!url) return null;
 
   const getHostname = (target) => {
     try {
@@ -54,13 +45,15 @@ export const ExternalLinkModal = ({ isOpen, onClose, url, onProceed }) => {
   };
 
   return (
-    <div className="fixed inset-0 z-[10000] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/75 backdrop-blur-md animate-fade-in">
-      <div className="absolute inset-0" onClick={onClose} />
-
+    <AppDialog
+      isOpen={isOpen}
+      onClose={onClose}
+      titleId="external-link-modal-title"
+      maxWidthClass="max-w-md"
+    >
       <div
         data-modal-content
-        className="relative w-full sm:max-w-md bg-gray-900/95 border border-gray-700/60 rounded-t-3xl sm:rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[90dvh] z-10 animate-modal-in overscroll-contain"
-        onClick={(e) => e.stopPropagation()}
+        className="relative w-full bg-gray-900/95 border border-gray-700/60 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[90dvh] overscroll-contain"
       >
         <div className="h-1 bg-gradient-to-r from-amber-500 via-orange-500 to-yellow-500 shrink-0" />
 
@@ -71,7 +64,10 @@ export const ExternalLinkModal = ({ isOpen, onClose, url, onProceed }) => {
                 <ShieldAlert className="w-6 h-6" />
               </div>
               <div>
-                <h3 className="text-base font-bold text-white leading-tight">
+                <h3
+                  id="external-link-modal-title"
+                  className="text-base font-bold text-white leading-tight"
+                >
                   Leaving Link-Snap
                 </h3>
                 <p className="text-xs text-gray-400 mt-0.5">
@@ -138,7 +134,7 @@ export const ExternalLinkModal = ({ isOpen, onClose, url, onProceed }) => {
           </div>
         </div>
       </div>
-    </div>
+    </AppDialog>
   );
 };
 

@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import api from '../../api/axios';
+import { AdminTableSkeleton } from '../ui/Skeletons';
 import showToast from '../../utils/toastUtils';
 import copyToClipboard from '../../utils/clipboard';
 import { useConfirm } from '../../context/ConfirmContext';
@@ -859,11 +860,7 @@ const ChangelogManager = () => {
   });
 
   if (loading) {
-    return (
-      <div className="flex justify-center items-center h-64">
-        <Loader2 className="w-8 h-8 animate-spin text-purple-400" />
-      </div>
-    );
+    return <AdminTableSkeleton rows={5} />;
   }
 
   if (loadError && changelogs.length === 0) {

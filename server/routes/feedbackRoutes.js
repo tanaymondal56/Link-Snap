@@ -5,6 +5,8 @@ import { optionalAuth } from '../middleware/optionalAuth.js';
 import Feedback from '../models/Feedback.js';
 import { escapeRegex } from '../utils/regexUtils.js';
 import rateLimit from 'express-rate-limit';
+import { getUserIP } from '../middleware/strictProxyGate.js';
+import { isWhitelisted } from '../services/restrictedZoneService.js';
 
 const router = express.Router();
 
@@ -19,7 +21,9 @@ const feedbackLimiter = rateLimit({
   message: { message: 'Too many feedback submissions. Please try again later.' },
   standardHeaders: true,
   legacyHeaders: false,
-  validate: { ip: false } // Disable strict IP check for custom key generators
+  keyGenerator: (req) => getUserIP(req),
+  skip: (req) => isWhitelisted(getUserIP(req)),
+  validate: { keyGeneratorIpFallback: false }
 });
 
 // Rate limiter for voting (30 per minute per user to prevent spam clicking)
@@ -29,8 +33,8 @@ const voteLimiter = rateLimit({
   message: { message: 'Too many vote attempts. Please slow down.' },
   standardHeaders: true,
   legacyHeaders: false,
-  keyGenerator: (req) => req.user?._id?.toString(), // Rate limit by user ID only
-  validate: { ip: false } // Disable strict IP check for custom key generators
+  keyGenerator: (req) => req.user?._id?.toString() || getUserIP(req),
+  validate: { keyGeneratorIpFallback: false }
 });
 
 // ============================================

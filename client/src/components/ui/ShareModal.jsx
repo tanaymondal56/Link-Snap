@@ -14,6 +14,7 @@ import {
 import copyToClipboard from '../../utils/clipboard';
 import { downloadSvgAsPngSync } from '../../utils/qrExport';
 import { ShareContext } from '../../context/ShareContext';
+import AppDialog from './AppDialog';
 
 // LinkedIn custom SVG icon
 const LinkedInIcon = ({ className }) => (
@@ -72,18 +73,7 @@ export const ShareModal = ({ isOpen, onClose, data }) => {
     }
   }, [isOpen]);
 
-  // Handle escape key
-  useEffect(() => {
-    const handleKeyDown = (e) => {
-      if (e.key === 'Escape' && isOpen) {
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, onClose]);
-
-  if (!isOpen || !data) return null;
+  if (!data) return null;
 
   const url = data.url || (typeof window !== 'undefined' ? window.location.href : '');
   const title = data.title || 'Link-Snap';
@@ -107,15 +97,16 @@ export const ShareModal = ({ isOpen, onClose, data }) => {
   };
 
   return (
-    <div className="fixed inset-0 z-[10000] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/75 backdrop-blur-md animate-fade-in">
-      {/* Backdrop */}
-      <div className="absolute inset-0" onClick={onClose} />
-
+    <AppDialog
+      isOpen={isOpen}
+      onClose={onClose}
+      titleId="share-modal-title"
+      maxWidthClass="max-w-md"
+    >
       {/* Modal Container */}
       <div
         data-modal-content
-        className="relative w-full sm:max-w-md bg-gray-900/95 border border-gray-700/60 rounded-t-3xl sm:rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[92dvh] z-10 animate-modal-in overscroll-contain"
-        onClick={(e) => e.stopPropagation()}
+        className="relative w-full bg-gray-900/95 border border-gray-700/60 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[92dvh] overscroll-contain"
       >
         {/* Top Accent Line */}
         <div className="h-1 bg-gradient-to-r from-blue-500 via-purple-500 to-pink-500 shrink-0" />
@@ -127,7 +118,9 @@ export const ShareModal = ({ isOpen, onClose, data }) => {
               <Share2 className="w-5 h-5" />
             </div>
             <div>
-              <h3 className="text-base font-bold text-white leading-tight">Share Link</h3>
+              <h3 id="share-modal-title" className="text-base font-bold text-white leading-tight">
+                Share Link
+              </h3>
               <p className="text-xs text-gray-400 truncate max-w-[240px]">{title}</p>
             </div>
           </div>
@@ -234,7 +227,7 @@ export const ShareModal = ({ isOpen, onClose, data }) => {
           </div>
         </div>
       </div>
-    </div>
+    </AppDialog>
   );
 };
 

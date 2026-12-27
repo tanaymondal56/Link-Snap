@@ -160,6 +160,24 @@ const isEnvTrustedCIDR = (ip) => {
     }
 };
 
+const isDockerBridgeSubnet = (ip) => {
+    if (!ip || typeof ip !== 'string') return false;
+    const parts = ip.split('.');
+    if (parts.length !== 4) return false;
+    const first = parseInt(parts[0], 10);
+    const second = parseInt(parts[1], 10);
+    return first === 172 && second >= 16 && second <= 31;
+};
+
+const isAuthenticatedBFF = (req) => {
+    const bffSecret = process.env.BFF_SECRET?.trim();
+    if (!bffSecret) return false;
+    return (
+        req.headers?.['x-linksnap-bff'] === 'true' &&
+        safeCompare(req.headers?.['x-linksnap-bff-secret'], bffSecret)
+    );
+};
+
 const isTrustedProxyIP = (ip) => {
     if (!ip || typeof ip !== 'string') return false;
 
@@ -174,7 +192,7 @@ const isTrustedProxyIP = (ip) => {
             isEnvTrustedCIDR(ip);
     }
 
-    // Legacy broad defaults (K8s dev/legacy behaviour)
+    // Legacy broad defaults (K8s/Docker dev/legacy behaviour)
     return isTailscaleSubnet(ip) ||
         isTrustedIP(ip) ||
         ip === '127.0.0.1' ||
@@ -183,28 +201,46 @@ const isTrustedProxyIP = (ip) => {
         ip.startsWith('127.') ||
         ip.startsWith('10.42.') ||
         ip.startsWith('10.244.') ||
-        ip.startsWith('10.0.');
+        ip.startsWith('10.0.') ||
+        isDockerBridgeSubnet(ip);
 };
 
 /**
  * Extract the REAL user's IP (trusted Cloudflare header only)
  * 
- * Cloudflare is the only trusted edge (Cloudflare Tunnel / CF access).
- * CF-Connecting-IP is set by Cloudflare and cannot be forged by end users,
- * unlike True-Client-IP / X-Forwarded-For which are trivially spoofable.
+ * When traffic traverses our authenticated Cloudflare Pages BFF
+ * (Browser -> CF Pages BFF -> CF Edge -> cloudflared -> Origin),
+ * Cloudflare overwrites `cf-connecting-ip` on the BFF->origin hop with a
+ * Cloudflare Worker egress IP, while our authenticated BFF preserves the
+ * browser's authoritative IP in `cf-visitor-ip`.
  * 
- * Priority:
- * 1. CF-Connecting-IP header (set by Cloudflare tunnel)
- * 2. Direct connecting IP (fallback / local dev)
+ * Priority (only when direct socket is a trusted proxy hop):
+ * 1. Authenticated Pages BFF (`X-LinkSnap-BFF-Secret` verified): `cf-visitor-ip` first
+ * 2. Direct Cloudflare connecting IP: `cf-connecting-ip` (filtering CF egress CIDRs)
+ * 3. Cloudflare Pseudo IPv4: `cf-pseudo-ipv4`
+ * 4. Pages BFF visitor IP fallback: `cf-visitor-ip`
+ * 5. Non-Cloudflare fallback (`x-real-ip` / leftmost `x-forwarded-for`)
  * 
  * @param {import('express').Request} req - Express request object
  * @returns {string} The real user's IP address
  */
-const getRealUserIP = (req) => {
+export const getRealUserIP = (req) => {
     const connectingIP = getConnectingIP(req);
     const hopIsTrusted = isTrustedProxyIP(connectingIP);
 
     if (hopIsTrusted) {
+        // Priority 0: Authenticated Pages BFF carries the true browser IP in cf-visitor-ip
+        // because Cloudflare overwrites cf-connecting-ip with Worker egress on the BFF->origin hop.
+        if (isAuthenticatedBFF(req)) {
+            const bffVisitorIp = req.headers['cf-visitor-ip'];
+            if (bffVisitorIp && typeof bffVisitorIp === 'string') {
+                const formatted = formatPreferredIP(bffVisitorIp.trim());
+                if (formatted && !isCloudflareEgressIP(formatted) && !isInternalClusterIP(formatted)) {
+                    return formatted;
+                }
+            }
+        }
+
         // Priority 1: Direct Cloudflare connecting IP (authoritative, stamped by Cloudflare edge — cannot be spoofed)
         const cfIp = req.headers['cf-connecting-ip'];
         if (cfIp && typeof cfIp === 'string') {

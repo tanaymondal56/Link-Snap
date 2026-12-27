@@ -298,8 +298,13 @@ const AnalyticsPage = () => {
         </div>
         <Suspense
           fallback={
-            <div className="h-64 flex items-center justify-center">
-              <div className="animate-spin rounded-full h-8 w-8 border-t-2 border-b-2 border-blue-500"></div>
+            <div className="h-64 flex flex-col justify-end gap-3 p-2">
+              <div className="flex items-end gap-2 h-48">
+                {[38, 62, 48, 82, 55, 74, 42, 68, 90, 52].map((h, i) => (
+                  <div key={i} className="skeleton flex-1 rounded-t-lg bg-white/5" style={{ height: `${h}%` }} />
+                ))}
+              </div>
+              <div className="skeleton h-3 w-full rounded bg-white/5" />
             </div>
           }
         >
@@ -321,7 +326,7 @@ const AnalyticsPage = () => {
               <Suspense
                 fallback={
                   <div className="h-48 flex items-center justify-center">
-                    <div className="animate-spin rounded-full h-8 w-8 border-t-2 border-b-2 border-purple-500"></div>
+                    <div className="skeleton h-36 w-36 rounded-full bg-white/5" />
                   </div>
                 }
               >
@@ -333,7 +338,7 @@ const AnalyticsPage = () => {
               <Suspense
                 fallback={
                   <div className="h-48 flex items-center justify-center">
-                    <div className="animate-spin rounded-full h-8 w-8 border-t-2 border-b-2 border-purple-500"></div>
+                    <div className="skeleton h-36 w-36 rounded-full bg-white/5" />
                   </div>
                 }
               >
@@ -351,8 +356,13 @@ const AnalyticsPage = () => {
           </div>
           <Suspense
             fallback={
-              <div className="h-64 flex items-center justify-center">
-                <div className="animate-spin rounded-full h-8 w-8 border-t-2 border-b-2 border-green-500"></div>
+              <div className="h-64 flex flex-col justify-center gap-3">
+                {[80, 62, 48, 36, 24].map((w, i) => (
+                  <div key={i} className="space-y-1.5">
+                    <div className="skeleton h-3 w-24 rounded bg-white/5" />
+                    <div className="skeleton h-4 rounded-lg bg-white/5" style={{ width: `${w}%` }} />
+                  </div>
+                ))}
               </div>
             }
           >

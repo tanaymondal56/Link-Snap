@@ -156,6 +156,10 @@ export async function onRequest(context) {
     headers.set('CF-Access-Client-Id', env.CF_CLIENT_ID);
     headers.set('CF-Access-Client-Secret', env.CF_CLIENT_SECRET);
   }
+  headers.set('X-LinkSnap-BFF', 'true');
+  if (env.BFF_SECRET) {
+    headers.set('X-LinkSnap-BFF-Secret', env.BFF_SECRET);
+  }
 
   // Extract and preserve real client IP from incoming Cloudflare request
   const rawClientIP = request.headers.get('cf-connecting-ip');

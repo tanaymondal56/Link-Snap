@@ -380,11 +380,22 @@ const DeviceManagement = () => {
       {/* Device List */}
       <div className="space-y-4">
         {loading ? (
-          <BentoCard>
-            <div className="flex items-center justify-center py-8">
-              <Loader2 className="h-8 w-8 text-purple-400 animate-spin" />
-            </div>
-          </BentoCard>
+          <div className="space-y-4">
+            {[1, 2, 3].map((n) => (
+              <BentoCard key={n}>
+                <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                  <div className="flex items-start gap-4">
+                    <div className="skeleton w-12 h-12 rounded-xl bg-white/5 shrink-0" />
+                    <div className="space-y-2">
+                      <div className="skeleton h-5 w-44 rounded-lg bg-white/5" />
+                      <div className="skeleton h-3.5 w-64 rounded bg-white/5" />
+                    </div>
+                  </div>
+                  <div className="skeleton h-9 w-24 rounded-lg bg-white/5" />
+                </div>
+              </BentoCard>
+            ))}
+          </div>
         ) : devices.length === 0 ? (
           <BentoCard>
             <div className="text-center py-8">

@@ -1,6 +1,8 @@
 import jwt from 'jsonwebtoken';
 import User from '../models/User.js';
 import logger from '../utils/logger.js';
+import { isCloudflareEgressIP } from '../utils/ipUtils.js';
+import { safeCompare } from '../utils/cryptoUtils.js';
 
 // IP Whitelist Middleware for Admin Panel Protection
 // Only localhost is allowed by default. Add trusted IPs to .env
@@ -36,14 +38,24 @@ const isInternalProxySubnet = (ip) => {
   // K8s Flannel/Calico/VPC subnets (10.42.*, 10.244.*, 10.0.*)
   if (normalized.startsWith('10.42.') || normalized.startsWith('10.244.') || normalized.startsWith('10.0.')) return true;
 
-  // Tailscale CGNAT subnet (100.64.0.0/10)
+  // Docker/OCI internal bridge (172.16.0.0/12) & Tailscale CGNAT subnet (100.64.0.0/10)
   const parts = normalized.split('.');
   if (parts.length === 4) {
     const first = parseInt(parts[0], 10);
     const second = parseInt(parts[1], 10);
+    if (first === 172 && second >= 16 && second <= 31) return true;
     if (first === 100 && second >= 64 && second <= 127) return true;
   }
   return false;
+};
+
+const isAuthenticatedBFF = (req) => {
+  const bffSecret = process.env.BFF_SECRET?.trim();
+  if (!bffSecret) return false;
+  return (
+    req.headers?.['x-linksnap-bff'] === 'true' &&
+    safeCompare(req.headers?.['x-linksnap-bff-secret'], bffSecret)
+  );
 };
 
 // Helper: Check IP Logic
@@ -68,14 +80,18 @@ const checkIpAccess = (req) => {
   if (isFromTrustedProxy) {
     const cfConnectingIP = typeof req.headers['cf-connecting-ip'] === 'string' ? req.headers['cf-connecting-ip'].trim() : null;
     const cfVisitorIP = typeof req.headers['cf-visitor-ip'] === 'string' ? req.headers['cf-visitor-ip'].trim() : null;
+    const authenticatedBFF = isAuthenticatedBFF(req);
 
-    if (cfConnectingIP && !isInternalProxySubnet(cfConnectingIP) && !cfConnectingIP.startsWith('2a06:98c0:')) {
-      clientIP = cfConnectingIP;
-      usedForwardedHeader = true;
-    } else if (cfVisitorIP && !isInternalProxySubnet(cfVisitorIP) && !cfVisitorIP.startsWith('2a06:98c0:')) {
+    if (authenticatedBFF && cfVisitorIP && !isInternalProxySubnet(cfVisitorIP) && !isCloudflareEgressIP(cfVisitorIP)) {
       clientIP = cfVisitorIP;
       usedForwardedHeader = true;
-    } else if (req.realUserIP && !isInternalProxySubnet(req.realUserIP)) {
+    } else if (cfConnectingIP && !isInternalProxySubnet(cfConnectingIP) && !isCloudflareEgressIP(cfConnectingIP)) {
+      clientIP = cfConnectingIP;
+      usedForwardedHeader = true;
+    } else if (cfVisitorIP && !isInternalProxySubnet(cfVisitorIP) && !isCloudflareEgressIP(cfVisitorIP)) {
+      clientIP = cfVisitorIP;
+      usedForwardedHeader = true;
+    } else if (req.realUserIP && !isInternalProxySubnet(req.realUserIP) && !isCloudflareEgressIP(req.realUserIP)) {
       clientIP = req.realUserIP;
       usedForwardedHeader = Boolean(cfConnectingIP || cfVisitorIP);
     } else {

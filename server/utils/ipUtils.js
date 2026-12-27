@@ -1,3 +1,5 @@
+import ipaddr from 'ipaddr.js';
+
 /**
  * IP Address Utility Functions (Backend)
  * 
@@ -7,7 +9,36 @@
  * - Extracts IPv4 from dual-stack or comma/slash-separated headers
  * - Decodes 6to4 (2002:...) and NAT64 (64:ff9b::...) embedded IPv4
  * - Filters out internal Kubernetes pod ranges (10.42.* / 10.244.*)
+ * - Detects Cloudflare Worker/Pages/Edge egress CIDRs (IPv4 & IPv6)
  */
+
+// Official Cloudflare IPv4 & IPv6 edge/Worker egress CIDRs
+const CLOUDFLARE_EGRESS_CIDRS = [
+  // IPv4 (https://www.cloudflare.com/ips-v4/)
+  '173.245.48.0/20',
+  '103.21.244.0/22',
+  '103.22.200.0/22',
+  '103.31.4.0/22',
+  '141.101.64.0/18',
+  '108.162.192.0/18',
+  '190.93.240.0/20',
+  '188.114.96.0/20',
+  '197.234.240.0/22',
+  '198.41.128.0/17',
+  '162.158.0.0/15',
+  '104.16.0.0/13',
+  '104.24.0.0/14',
+  '172.64.0.0/13',
+  '131.0.72.0/22',
+  // IPv6 (https://www.cloudflare.com/ips-v6/ + Workers egress 2a06:98c0::/29)
+  '2400:cb00::/32',
+  '2606:4700::/32',
+  '2803:f800::/32',
+  '2405:b500::/32',
+  '2405:8100::/32',
+  '2a06:98c0::/29',
+  '2c0f:f248::/32',
+].map((cidr) => ipaddr.parseCIDR(cidr));
 
 /**
  * Checks if a string is a valid IPv4 address
@@ -40,14 +71,23 @@ export const isInternalClusterIP = (ip) => {
 };
 
 /**
- * Checks if an IP is a Cloudflare Worker/Pages outbound egress range
+ * Checks if an IP is a Cloudflare Worker/Pages/Edge outbound egress address
  * @param {string} ip
  * @returns {boolean}
  */
 export const isCloudflareEgressIP = (ip) => {
   if (!ip || typeof ip !== 'string') return false;
   const normalized = ip.replace(/^::ffff:/i, '').trim();
-  return normalized.startsWith('2a06:98c0:');
+  if (!normalized) return false;
+  if (normalized.toLowerCase().startsWith('2a06:98c0:')) return true;
+  try {
+    const parsed = ipaddr.parse(normalized);
+    return CLOUDFLARE_EGRESS_CIDRS.some(
+      ([range, bits]) => parsed.kind() === range.kind() && parsed.match([range, bits])
+    );
+  } catch {
+    return false;
+  }
 };
 
 /**
