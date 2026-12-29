@@ -43,11 +43,16 @@ const SPOOFABLE_INTERNAL_HEADERS = [
 // Strictly public, non-personalized GET endpoints eligible for Cloudflare Cache API.
 // NEVER add auth, dbsc, url, analytics, admin, or webhook routes here.
 const EDGE_CACHEABLE_GET_PATHS = new Set([
+  '/api/health',
+  '/api/healthz',
   '/api/changelog/version',
   '/api/changelog',
   '/api/changelog/roadmap',
   '/api/subscription/pricing',
 ]);
+
+// Internal deep health endpoints are gated at the public BFF when HEALTH_CHECK_SECRET is configured
+const GATED_DEEP_HEALTH_PATHS = new Set(['/api/health/deep', '/api/ready']);
 
 // Public endpoints that return per-user fields (e.g. hasVoted) when auth cookies are present.
 const PERSONALIZED_IF_AUTH_COOKIE_PATHS = new Set(['/api/changelog/roadmap']);
@@ -96,6 +101,18 @@ export async function onRequest(context) {
   // Preserve the /api pathname and query string when forwarding to backend
   const url = new URL(request.url);
   const normalizedPath = normalizePath(url.pathname);
+
+  // Protect deep health/readiness probes from unauthenticated public internet flooding when configured
+  if (GATED_DEEP_HEALTH_PATHS.has(normalizedPath) && env.HEALTH_CHECK_SECRET) {
+    const providedKey = request.headers.get('x-health-key') || '';
+    if (providedKey !== env.HEALTH_CHECK_SECRET) {
+      return new Response(JSON.stringify({ error: 'Not found' }), {
+        status: 404,
+        headers: JSON_ERROR_HEADERS,
+      });
+    }
+  }
+
   const targetUrl = `${apiBase}${url.pathname}${url.search}`;
 
   // Safe edge caching via Cloudflare Cache API for strictly public GET allowlist

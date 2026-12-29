@@ -1,6 +1,9 @@
 import jwt from 'jsonwebtoken';
 import User from '../models/User.js';
 import { redisGet, redisSet, getRedisClient } from '../config/redis.js';
+import { applyJitter, coalesceInflight } from '../services/cacheService.js';
+
+const inflightOptionalUserLookups = new Map();
 
 /**
  * Optional authentication middleware
@@ -77,10 +80,16 @@ export const optionalAuth = async (req, res, next) => {
       if (userData) {
           user = User.hydrate(userData);
       } else {
-          user = await User.findById(decoded.id).select('-password -refreshTokens');
-          if (user && redis) {
-              await redisSet(cacheKey, 300, user.toObject());
-          }
+          const userObj = await coalesceInflight(inflightOptionalUserLookups, String(decoded.id), async () => {
+              const dbUser = await User.findById(decoded.id).select('-password -refreshTokens');
+              if (!dbUser) return null;
+              const plain = dbUser.toObject();
+              if (redis) {
+                  await redisSet(cacheKey, applyJitter(300), plain);
+              }
+              return plain;
+          });
+          user = userObj ? User.hydrate(userObj) : null;
       }
       
       if (user && user.isActive !== false) {

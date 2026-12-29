@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import User from '../models/User.js';
 import Url from '../models/Url.js';
 import { trackVisit } from '../services/analyticsService.js';
-import { getFromCache, setInCache, getSubscriptionCache, setSubscriptionCache } from '../services/cacheService.js';
+import { getFromCache, setInCache, setNegativeCache, getSubscriptionCache, setSubscriptionCache } from '../services/cacheService.js';
 import { checkAndIncrementClickUsage } from '../middleware/subscriptionMiddleware.js';
 import { getDeviceRedirectUrl } from '../services/deviceDetector.js';
 import { queueClickIncrement } from '../services/clickStatsService.js';
@@ -527,7 +527,7 @@ export const getDirectRedirectWarningPage = (urlData, shortId, nonce = '', req =
 };
 
 // Beautiful HTML page for link preview (when user adds + or / at end)
-const getLinkPreviewPage = (url, shortUrl, randomUrl, customUrl, viewingViaCustom, nonce = '') => {
+const getLinkPreviewPage = (url, shortUrl, randomUrl, customUrl, viewingViaCustom, nonce = '', continueHref = null) => {
     const isMalicious = isMaliciousStatus(url.safetyStatus);
     const threatInfo = isMalicious ? getThreatInfo(url.safetyStatus, url.safetyDetails) : null;
     const displayTitle = getDisplayTitle(url.title, url.shortId, url.customAlias);
@@ -535,6 +535,7 @@ const getLinkPreviewPage = (url, shortUrl, randomUrl, customUrl, viewingViaCusto
     const safeOriginalUrl = escapeHtml(url.originalUrl);
     // Escape user-controllable URLs to prevent XSS
     const safeShortUrl = escapeHtml(shortUrl);
+    const safeContinueHref = escapeHtml(continueHref || shortUrl);
     const safeRandomUrl = escapeHtml(randomUrl || '');
     const safeCustomUrl = escapeHtml(customUrl || '');
 
@@ -1317,7 +1318,7 @@ const getLinkPreviewPage = (url, shortUrl, randomUrl, customUrl, viewingViaCusto
                 
                 <div class="cta-section">
                     ${url.isActive ? `
-                        <a href="${safeOriginalUrl}" class="btn btn-primary" rel="noopener noreferrer">
+                        <a href="${safeContinueHref}" class="btn btn-primary">
                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                                 <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>
                                 <polyline points="15 3 21 3 21 9"/>
@@ -2399,6 +2400,22 @@ const getAnonymousRedirectInterstitialPage = (destinationUrl, shortId, nonce) =>
 
 const inflightRequests = new Map();
 
+const hasValidPasswordUnlockToken = async (req, urlDoc, shortId) => {
+    const unlockCookie = req.cookies?.[`pwd_unlocked_${urlDoc.shortId}`] || req.cookies?.[`pwd_unlocked_${shortId}`];
+    const unlockQuery = typeof req.query?.unlocked === 'string' ? req.query.unlocked : null;
+    if (!unlockCookie && !unlockQuery) return false;
+
+    let passwordHash = urlDoc.passwordHash;
+    if (!passwordHash && urlDoc._id) {
+        const fresh = await Url.findById(urlDoc._id).select('+passwordHash').lean();
+        passwordHash = fresh?.passwordHash;
+    }
+    if (!passwordHash) return false;
+
+    const expectedToken = getPreviewUnlockToken(urlDoc._id.toString(), passwordHash);
+    return safeCompare(unlockCookie, expectedToken) || safeCompare(unlockQuery, expectedToken);
+};
+
 export const redirectUrl = async (req, res, next) => {
     const { shortId } = req.params;
 
@@ -2423,6 +2440,9 @@ export const redirectUrl = async (req, res, next) => {
         // 1. Check cache first (fast path)
         const cached = await getFromCache(shortId);
         if (cached) {
+            if (cached.__notFound) {
+                return res.status(404).send(getLinkNotFoundPage(shortId));
+            }
             if (!cached.isActive) {
                 return res.status(410).send(getInactiveLinkPage(shortId));
             }
@@ -2479,9 +2499,12 @@ export const redirectUrl = async (req, res, next) => {
                 return res.status(200).send(getDirectRedirectWarningPage(cached, shortId, res.locals.nonce, req));
             }
 
-            // Check if link is password protected
+            // Check if link is password protected (allow seamless pass-through if already unlocked via preview cookie)
             if (cached.isPasswordProtected) {
-                return res.send(getPasswordEntryPage(shortId, cached.title, res.locals.nonce));
+                const isUnlocked = await hasValidPasswordUnlockToken(req, cached, shortId);
+                if (!isUnlocked) {
+                    return res.send(getPasswordEntryPage(shortId, cached.title, res.locals.nonce));
+                }
             }
 
             // Check if visitor is a known bot/crawler or burst clicker (Anti-EDoS & Quota Shield)
@@ -2536,8 +2559,10 @@ export const redirectUrl = async (req, res, next) => {
                 trackVisit(cached._id, req, { deviceMatchType });
             }
 
-            // Preserve query parameters (UTM tags, etc.), stripping internal confirmation tokens
-            const forwardQueryEntries = Object.entries(req.query).filter(([key]) => key !== 'confirmed' && key !== 'confirm_token');
+            // Preserve query parameters (UTM tags, etc.), stripping internal confirmation/unlock tokens
+            const forwardQueryEntries = Object.entries(req.query).filter(
+                ([key]) => key !== 'confirmed' && key !== 'confirm_token' && key !== 'unlocked'
+            );
             let finalUrl = targetUrl;
             if (forwardQueryEntries.length > 0) {
                 try {
@@ -2585,8 +2610,8 @@ export const redirectUrl = async (req, res, next) => {
         // Removed case-insensitive fallback to prevent alias hijacking
 
         if (!url) {
-            // Return proper 404 page for short URL patterns
-            // This allows Nginx to cache the 404 response appropriately
+            // Negative cache 404 for 60s to prevent Cache Penetration against MongoDB
+            await setNegativeCache(shortId, 60);
             return res.status(404).send(getLinkNotFoundPage(shortId));
         }
 
@@ -2634,9 +2659,12 @@ export const redirectUrl = async (req, res, next) => {
             return res.status(200).send(getDirectRedirectWarningPage(url, shortId, res.locals.nonce, req));
         }
 
-        // Check if link is password protected
+        // Check if link is password protected (allow seamless pass-through if already unlocked via preview cookie)
         if (url.isPasswordProtected) {
-            return res.send(getPasswordEntryPage(shortId, url.title, res.locals.nonce));
+            const isUnlocked = await hasValidPasswordUnlockToken(req, url, shortId);
+            if (!isUnlocked) {
+                return res.send(getPasswordEntryPage(shortId, url.title, res.locals.nonce));
+            }
         }
 
         // Check if visitor is a known bot/crawler or burst clicker (Anti-EDoS & Quota Shield)
@@ -2690,8 +2718,10 @@ export const redirectUrl = async (req, res, next) => {
             trackVisit(url._id, req, { deviceMatchType });
         }
 
-        // Preserve query parameters (UTM tags, etc.), stripping internal confirmation tokens
-        const forwardQueryEntries = Object.entries(req.query).filter(([key]) => key !== 'confirmed' && key !== 'confirm_token');
+        // Preserve query parameters (UTM tags, etc.), stripping internal confirmation/unlock tokens
+        const forwardQueryEntries = Object.entries(req.query).filter(
+            ([key]) => key !== 'confirmed' && key !== 'confirm_token' && key !== 'unlocked'
+        );
         let finalUrl = targetUrl;
         if (forwardQueryEntries.length > 0) {
             try {
@@ -2779,19 +2809,7 @@ export const previewUrl = async (req, res) => {
 
         // Check if link is password protected
         if (url.isPasswordProtected) {
-            const expectedToken = getPreviewUnlockToken(url._id.toString(), url.passwordHash);
-            const unlockCookie = req.cookies?.[`pwd_unlocked_${url.shortId}`] || req.cookies?.[`pwd_unlocked_${shortId}`];
-            const unlockQuery = req.query?.unlocked;
-
-            const safeCompare = (candidate, target) => {
-                if (!candidate || !target || typeof candidate !== 'string' || typeof target !== 'string') return false;
-                const bufA = Buffer.from(candidate);
-                const bufB = Buffer.from(target);
-                if (bufA.length !== bufB.length) return false;
-                return crypto.timingSafeEqual(bufA, bufB);
-            };
-
-            const isUnlocked = safeCompare(unlockCookie, expectedToken) || safeCompare(unlockQuery, expectedToken);
+            const isUnlocked = await hasValidPasswordUnlockToken(req, url, shortId);
 
             if (!isUnlocked) {
                 return res.send(getPasswordEntryPage(shortId, url.title, res.locals.nonce, true));
@@ -2804,11 +2822,21 @@ export const previewUrl = async (req, res) => {
         const randomUrl = `${publicBaseUrl}/${url.shortId}`;
         const customUrl = url.customAlias ? `${publicBaseUrl}/${url.customAlias}` : null;
 
+        // Route "Continue to Destination" through the short link so clicks, analytics,
+        // device targeting, and time-based redirects are properly applied.
+        // For anonymous links, include a short-lived HMAC confirm token so users aren't
+        // shown a duplicate interstitial right after the preview warning.
+        const continueHref = !url.createdBy
+            ? `${accessedUrl}?confirm_token=${encodeURIComponent(createInterstitialConfirmToken(shortId))}`
+            : accessedUrl;
+
         // Determine if we're viewing via custom alias
         const viewingViaCustom = url.customAlias && shortId === url.customAlias;
 
         // Send the preview page with both URLs
-        return res.send(getLinkPreviewPage(url, accessedUrl, randomUrl, customUrl, viewingViaCustom, res.locals.nonce));
+        return res.send(
+            getLinkPreviewPage(url, accessedUrl, randomUrl, customUrl, viewingViaCustom, res.locals.nonce, continueHref)
+        );
     } catch (error) {
         console.error('Preview Error:', error);
         return res.status(500).send('Server Error');

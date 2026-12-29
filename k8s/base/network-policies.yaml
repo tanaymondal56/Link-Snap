@@ -149,6 +149,9 @@ spec:
         - podSelector:
             matchLabels:
               app: linksnap-frontend
+        # Permit K3s node/host Kubelet health probes (liveness/readiness/startup)
+        - ipBlock:
+            cidr: 10.42.0.0/16
       ports:
         - protocol: TCP
           port: 5000

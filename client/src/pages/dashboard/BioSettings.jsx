@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
+import { Link } from 'react-router';
 import {
   Globe,
   Eye,
@@ -318,42 +319,103 @@ export default function BioSettings() {
     );
   }
 
-  return (
-    <div className="space-y-6 relative min-w-0 max-w-full overflow-x-clip">
-      {/* Pro/Business Lock Overlay */}
-      {isLocked && (
-        <div className="absolute inset-0 z-20 flex items-start justify-center pt-20">
-          <div className="bg-gray-900/95 backdrop-blur-xl border border-white/10 rounded-2xl p-8 text-center max-w-md mx-4 shadow-2xl">
-            <div className="w-16 h-16 mx-auto mb-4 rounded-2xl bg-gradient-to-br from-amber-500 to-orange-600 flex items-center justify-center">
-              <Lock className="w-8 h-8 text-white" />
+  if (isLocked) {
+    return (
+      <div className="min-w-0 max-w-full overflow-x-clip py-4 sm:py-10 flex items-center justify-center">
+        <div className="w-full max-w-lg rounded-3xl bg-slate-900/95 border border-white/10 p-6 sm:p-8 shadow-2xl relative overflow-hidden">
+          <div className="absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-amber-500 via-orange-500 to-pink-500" />
+
+          <div className="text-center">
+            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-500/10 border border-amber-500/25 text-amber-300 text-xs font-semibold mb-4">
+              <Sparkles className="w-3.5 h-3.5" />
+              Pro Feature
             </div>
-            <h2 className="text-xl font-bold text-white mb-2">Bio Page is a Pro Feature</h2>
-            <p className="text-slate-400 text-sm mb-6">
-              Upgrade to Pro to create your personalized link-in-bio page with custom themes, social
-              links, and pinned content.
+
+            <div className="w-14 h-14 mx-auto mb-4 rounded-2xl bg-gradient-to-br from-amber-500 to-orange-600 flex items-center justify-center shadow-lg shadow-amber-500/20">
+              <Lock className="w-7 h-7 text-white" />
+            </div>
+
+            <h1 className="text-xl sm:text-2xl font-bold text-white mb-2">
+              Unlock Your Link-in-Bio Page
+            </h1>
+            <p className="text-slate-400 text-sm leading-relaxed max-w-sm mx-auto">
+              Create a personalized public hub at{' '}
+              <span className="text-slate-200 font-mono text-xs bg-white/5 px-1.5 py-0.5 rounded break-all">
+                /u/{user?.username || 'you'}
+              </span>{' '}
+              to share all your important links in one place.
             </p>
-            <a
-              href="/pricing"
-              className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-gradient-to-r from-amber-500 to-orange-600 text-white font-semibold hover:opacity-90 transition"
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 my-6">
+            <div className="flex items-start gap-3 p-3.5 rounded-2xl bg-white/[0.03] border border-white/[0.07]">
+              <div className="p-2 rounded-xl bg-indigo-500/15 text-indigo-400 shrink-0">
+                <Palette className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-sm font-medium text-white">Custom Themes</p>
+                <p className="text-xs text-slate-400 mt-0.5">6 curated dark & gradient themes</p>
+              </div>
+            </div>
+
+            <div className="flex items-start gap-3 p-3.5 rounded-2xl bg-white/[0.03] border border-white/[0.07]">
+              <div className="p-2 rounded-xl bg-purple-500/15 text-purple-400 shrink-0">
+                <Pin className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-sm font-medium text-white">Up to 25 Pinned Links</p>
+                <p className="text-xs text-slate-400 mt-0.5">Showcase your top short links</p>
+              </div>
+            </div>
+
+            <div className="flex items-start gap-3 p-3.5 rounded-2xl bg-white/[0.03] border border-white/[0.07]">
+              <div className="p-2 rounded-xl bg-emerald-500/15 text-emerald-400 shrink-0">
+                <Globe className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-sm font-medium text-white">Social Profiles</p>
+                <p className="text-xs text-slate-400 mt-0.5">Connect X, Instagram, YouTube & more</p>
+              </div>
+            </div>
+
+            <div className="flex items-start gap-3 p-3.5 rounded-2xl bg-white/[0.03] border border-white/[0.07]">
+              <div className="p-2 rounded-xl bg-amber-500/15 text-amber-400 shrink-0">
+                <Share2 className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-sm font-medium text-white">QR & Instant Sharing</p>
+                <p className="text-xs text-slate-400 mt-0.5">Built-in profile & per-link QR codes</p>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex flex-col items-center gap-3">
+            <Link
+              to="/pricing"
+              className="w-full inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-gradient-to-r from-amber-500 to-orange-600 text-white font-semibold hover:opacity-90 active:scale-[0.99] transition shadow-lg shadow-amber-500/20"
             >
               <Sparkles className="w-5 h-5" />
               Upgrade to Pro
-            </a>
+            </Link>
 
             <button
+              type="button"
               onClick={handleManualRefresh}
               disabled={checkingStatus}
-              className="block mx-auto mt-4 text-sm text-slate-400 hover:text-white transition flex items-center gap-1.5"
+              className="inline-flex items-center justify-center gap-1.5 py-2 px-3 text-sm text-slate-400 hover:text-white transition disabled:opacity-60"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${checkingStatus ? 'animate-spin' : ''}`} />
               {checkingStatus ? 'Checking...' : 'Already upgraded? Check Again'}
             </button>
           </div>
         </div>
-      )}
+      </div>
+    );
+  }
 
-      {/* Content - Blurred for Free users */}
-      <div className={`space-y-6 min-w-0 ${isLocked ? 'blur-sm pointer-events-none select-none' : ''}`}>
+  return (
+    <div className="space-y-6 relative min-w-0 max-w-full overflow-x-clip">
+      <div className="space-y-6 min-w-0">
         {/* Header */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 min-w-0">
           <div className="min-w-0">

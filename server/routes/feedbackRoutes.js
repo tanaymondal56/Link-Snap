@@ -5,6 +5,7 @@ import { optionalAuth } from '../middleware/optionalAuth.js';
 import Feedback from '../models/Feedback.js';
 import { escapeRegex } from '../utils/regexUtils.js';
 import rateLimit from 'express-rate-limit';
+import { createRedisStore } from '../middleware/rateLimiter.js';
 import { getUserIP } from '../middleware/strictProxyGate.js';
 import { isWhitelisted } from '../services/restrictedZoneService.js';
 
@@ -14,10 +15,11 @@ const router = express.Router();
 // RATE LIMITERS
 // ============================================
 
-// Rate limiter for feedback submissions (5 per hour per IP)
+// Rate limiter for feedback submissions (5 per hour per IP, Redis-backed across HPA pods)
 const feedbackLimiter = rateLimit({
   windowMs: 60 * 60 * 1000, // 1 hour
   max: 5,
+  store: createRedisStore('feedback_submit'),
   message: { message: 'Too many feedback submissions. Please try again later.' },
   standardHeaders: true,
   legacyHeaders: false,
@@ -26,10 +28,11 @@ const feedbackLimiter = rateLimit({
   validate: { keyGeneratorIpFallback: false }
 });
 
-// Rate limiter for voting (30 per minute per user to prevent spam clicking)
+// Rate limiter for voting (30 per minute per user to prevent spam clicking, Redis-backed)
 const voteLimiter = rateLimit({
   windowMs: 60 * 1000, // 1 minute
   max: 30,
+  store: createRedisStore('feedback_vote'),
   message: { message: 'Too many vote attempts. Please slow down.' },
   standardHeaders: true,
   legacyHeaders: false,

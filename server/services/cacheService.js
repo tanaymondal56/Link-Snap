@@ -25,6 +25,72 @@ let stats = {
 };
 
 /**
+ * Apply randomized TTL jitter (±jitterFactor) to prevent Cache Avalanche
+ * (synchronized mass key expirations spiking MongoDB).
+ *
+ * @param {number} baseTtlSeconds - Base TTL in seconds
+ * @param {number} [jitterFactor=0.15] - Variance ratio (0.15 = ±15%)
+ * @returns {number} Jittered TTL in seconds (>= 1)
+ */
+export const applyJitter = (baseTtlSeconds, jitterFactor = 0.15) => {
+    const base = Number(baseTtlSeconds);
+    if (!Number.isFinite(base) || base <= 1) return 1;
+    const variance = base * jitterFactor;
+    const delta = Math.floor(Math.random() * (variance * 2 + 1)) - variance;
+    return Math.max(1, Math.floor(base + delta));
+};
+
+/**
+ * Singleflight / Inflight Promise Coalescing guard.
+ * Deduplicates concurrent cache-miss DB queries for the exact same key within a Node process
+ * so a burst of requests on an expired key shares ONE database query (prevents Cache Stampede).
+ *
+ * @template T
+ * @param {Map<string, Promise<T>>} inflightMap - Scoped Map tracking active promises
+ * @param {string} key - Deduplication key
+ * @param {() => Promise<T>} factory - Async DB/computation loader
+ * @param {number} [maxSize=10000] - Safety cap to prevent unbounded memory growth
+ * @returns {Promise<T>}
+ */
+export const coalesceInflight = (inflightMap, key, factory, maxSize = 10000) => {
+    const existing = inflightMap.get(key);
+    if (existing) return existing;
+
+    const promise = Promise.resolve()
+        .then(factory)
+        .finally(() => {
+            inflightMap.delete(key);
+        });
+
+    if (inflightMap.size < maxSize) {
+        inflightMap.set(key, promise);
+    }
+    return promise;
+};
+
+/**
+ * Store a short-lived negative cache sentinel (`{ __notFound: true }`) for a non-existent
+ * short URL to prevent Cache Penetration (repeated 404 lookups hitting MongoDB).
+ *
+ * @param {string} shortId - The non-existent short URL identifier
+ * @param {number} [ttlSeconds=60] - Short TTL in seconds
+ */
+export const setNegativeCache = async (shortId, ttlSeconds = 60) => {
+    const ttl = applyJitter(ttlSeconds, 0.15);
+    const sentinel = { __notFound: true };
+    fallbackUrlCache.set(shortId, sentinel, { ttl: ttl * 1000 });
+
+    const redis = getRedisClient();
+    if (!redis) return;
+
+    try {
+        await redisSet(`ls:url:${shortId}`, ttl, sentinel);
+    } catch (err) {
+        logger.warn(`[Cache] Redis negative cache set failed: ${err.message}`);
+    }
+};
+
+/**
  * Get a URL from cache.
  * Falls back to in-memory cache if Redis is down.
  * 
@@ -94,8 +160,8 @@ export const setInCache = async (shortId, urlData) => {
     }
 
     try {
-        // Cache for 10 minutes (600 seconds)
-        const persisted = await redisSet(`ls:url:${shortId}`, 600, payload);
+        // Cache for ~10 minutes (600s ± 15% jitter to prevent synchronized Cache Avalanche)
+        const persisted = await redisSet(`ls:url:${shortId}`, applyJitter(600), payload);
         if (!persisted) {
             fallbackUrlCache.set(shortId, payload);
         }
@@ -243,8 +309,8 @@ export const setSubscriptionCache = async (userId, subData) => {
     }
 
     try {
-        // Cache for 24 hours (86400 seconds)
-        const persisted = await redisSet(`ls:sub:${idStr}`, 86400, payload);
+        // Cache for ~24 hours (86400s ± 10% jitter)
+        const persisted = await redisSet(`ls:sub:${idStr}`, applyJitter(86400, 0.1), payload);
         if (!persisted) {
             fallbackSubCache.set(idStr, payload);
         }
@@ -317,6 +383,9 @@ export const invalidateUserCaches = async (userId, options = {}) => {
 export default {
     get: getFromCache,
     set: setInCache,
+    setNegative: setNegativeCache,
+    applyJitter,
+    coalesceInflight,
     invalidate: invalidateCache,
     invalidateMultiple,
     clear: clearCache,

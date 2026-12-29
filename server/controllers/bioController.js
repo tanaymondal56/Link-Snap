@@ -3,6 +3,9 @@ import Url from '../models/Url.js';
 import logger from '../utils/logger.js';
 import { redisGet, redisSet, redisDel } from '../config/redis.js';
 import { getEffectiveTier } from '../services/subscriptionService.js';
+import { applyJitter, coalesceInflight } from '../services/cacheService.js';
+
+const inflightBioLookups = new Map();
 
 // Valid theme values (must match schema enum)
 const VALID_THEMES = ['default', 'dark', 'midnight', 'ocean', 'forest', 'sunset', 'custom'];
@@ -80,81 +83,82 @@ export const getPublicProfile = async (req, res) => {
     const usernameLower = username.toLowerCase();
     const cacheKey = `ls:bio:${usernameLower}`;
 
-    // 1. Try Redis cache first
-    const cachedProfile = await redisGet(cacheKey);
-    if (cachedProfile) {
-      return res.json(cachedProfile);
-    }
-
-    // 2. Cache miss - query database
-    // Find user by username (case insensitive)
-    const user = await User.findOne({ username: usernameLower })
-      .select('username bioPage isVerified eliteId idTier avatar firstName lastName isActive subscription')
-      .populate({
-        path: 'bioPage.pinnedLinks',
-        match: { isActive: true }, // Only active links
-        select: 'title originalUrl shortId customAlias clicks'
-      }).lean();
-
     // Security: Use identical response for all "not found" scenarios
     // to prevent user enumeration attacks
     const notFoundResponse = { message: 'Profile not found' };
 
-    if (!user) {
-      return res.status(404).json(notFoundResponse);
+    // 1. Try Redis cache first (including negative-cache sentinel to prevent Cache Penetration)
+    const cachedProfile = await redisGet(cacheKey);
+    if (cachedProfile) {
+      if (cachedProfile.__notFound) {
+        return res.status(404).json(notFoundResponse);
+      }
+      return res.json(cachedProfile);
     }
 
-    // Check if user is banned - same response as not found
-    if (!user.isActive) {
+    // 2. Cache miss - query database with singleflight coalescing (prevents Cache Stampede)
+    const responseData = await coalesceInflight(inflightBioLookups, usernameLower, async () => {
+      const user = await User.findOne({ username: usernameLower })
+        .select('username bioPage isVerified eliteId idTier avatar firstName lastName isActive subscription')
+        .populate({
+          path: 'bioPage.pinnedLinks',
+          match: { isActive: true }, // Only active links
+          select: 'title originalUrl shortId customAlias clicks'
+        }).lean();
+
+      if (!user || !user.isActive || !user.bioPage?.isEnabled) {
+        // Negative cache for 60s to prevent repeated DB lookups on non-existent/disabled profiles
+        await redisSet(cacheKey, applyJitter(60), { __notFound: true });
+        return null;
+      }
+
+      // Filter out any null refs (deleted links)
+      const pinnedLinks = (user.bioPage?.pinnedLinks || []).filter(Boolean);
+
+      // Determine authoritative subscription status via getEffectiveTier (handles period expiry accurately)
+      const effectiveTier = getEffectiveTier(user);
+      const subStatus = user.subscription?.status;
+      const hadSubscription = Boolean(user.subscription?.subscriptionId || (user.subscription?.tier && user.subscription.tier !== 'free'));
+
+      // isPro: strictly active/on_trial AND non-expired effective paid tier
+      const isPro = ['pro', 'business'].includes(effectiveTier);
+      const isExpired = hadSubscription && !isPro;
+
+      logger.debug(`[Bio] User: ${username} | EffectiveTier: ${effectiveTier} | Status: ${subStatus} | isPro: ${isPro} | isExpired: ${isExpired}`);
+
+      // Build response with only public fields
+      const built = {
+        username: user.username,
+        displayName: user.bioPage?.displayName || user.firstName || user.username,
+        bio: user.bioPage?.bio || '',
+        avatar: user.bioPage?.avatarUrl || user.avatar || null,
+        isVerified: user.isVerified || false,
+        eliteId: user.eliteId || null,
+        idTier: user.idTier || null,
+        subscriptionTier: effectiveTier,
+        theme: user.bioPage?.theme || 'default',
+        customTheme: user.bioPage?.customTheme || null,
+        socials: user.bioPage?.socials || {},
+        isPro, // Show Pro badge
+        isExpired, // Show subtle ad for expired subs
+        links: pinnedLinks.slice(0, 25).map(link => ({
+          id: link._id,
+          title: link.title || link.shortId,
+          // url is NOT sent to hide original URL from public endpoint
+          shortCode: link.customAlias || link.shortId, // For display and construction
+          clicks: link.clicks
+        })),
+        lastUpdatedAt: user.bioPage?.lastUpdatedAt || null
+      };
+
+      // 3. Store in Redis for ~5 minutes (300s ± 15% jitter)
+      await redisSet(cacheKey, applyJitter(300), built);
+      return built;
+    });
+
+    if (!responseData) {
       return res.status(404).json(notFoundResponse);
     }
-
-    // Check if profile is enabled - same response as not found
-    if (!user.bioPage?.isEnabled) {
-      return res.status(404).json(notFoundResponse);
-    }
-
-    // Filter out any null refs (deleted links)
-    const pinnedLinks = (user.bioPage?.pinnedLinks || []).filter(Boolean);
-
-    // Determine authoritative subscription status via getEffectiveTier (handles period expiry accurately)
-    const effectiveTier = getEffectiveTier(user);
-    const subStatus = user.subscription?.status;
-    const hadSubscription = Boolean(user.subscription?.subscriptionId || (user.subscription?.tier && user.subscription.tier !== 'free'));
-
-    // isPro: strictly active/on_trial AND non-expired effective paid tier
-    const isPro = ['pro', 'business'].includes(effectiveTier);
-    const isExpired = hadSubscription && !isPro;
-
-    logger.debug(`[Bio] User: ${username} | EffectiveTier: ${effectiveTier} | Status: ${subStatus} | isPro: ${isPro} | isExpired: ${isExpired}`);
-
-    // Build response with only public fields
-    const responseData = {
-      username: user.username,
-      displayName: user.bioPage?.displayName || user.firstName || user.username,
-      bio: user.bioPage?.bio || '',
-      avatar: user.bioPage?.avatarUrl || user.avatar || null,
-      isVerified: user.isVerified || false,
-      eliteId: user.eliteId || null,
-      idTier: user.idTier || null,
-      subscriptionTier: effectiveTier,
-      theme: user.bioPage?.theme || 'default',
-      customTheme: user.bioPage?.customTheme || null,
-      socials: user.bioPage?.socials || {},
-      isPro, // Show Pro badge
-      isExpired, // Show subtle ad for expired subs
-      links: pinnedLinks.slice(0, 25).map(link => ({
-        id: link._id,
-        title: link.title || link.shortId,
-        // url is NOT sent to hide original URL from public endpoint
-        shortCode: link.customAlias || link.shortId, // For display and construction
-        clicks: link.clicks
-      })),
-      lastUpdatedAt: user.bioPage?.lastUpdatedAt || null
-    };
-
-    // 3. Store in Redis for 5 minutes (300 seconds)
-    await redisSet(cacheKey, 300, responseData);
 
     res.json(responseData);
 

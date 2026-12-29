@@ -5,8 +5,10 @@ import Session from '../models/Session.js';
 import logger from '../utils/logger.js';
 import { setDbscSessionCookies } from '../controllers/authController.js';
 import { validateSession } from '../utils/sessionHelper.js';
+import { dbscLimiter } from '../middleware/rateLimiter.js';
 
 const router = express.Router();
+router.use(dbscLimiter);
 
 /**
  * Robustly strips RFC 8941 Structured Field quotes ("...") and byte colons (:...:)

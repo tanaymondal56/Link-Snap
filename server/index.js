@@ -446,8 +446,9 @@ app.use(mongoSanitize);
 // Health Check Endpoints
 import { isConnected } from './config/db.js';
 
-// Basic health check - confirms server is running (also serves K8s /healthz liveness probe)
+// Basic health check - Zero-I/O liveness probe with edge cache headers (absorbs multi-IP polling)
 app.get(['/api/health', '/api/healthz', '/health', '/healthz'], (req, res) => {
+  res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=5, stale-while-revalidate=5');
   res.status(200).json({
     status: 'ok',
     timestamp: new Date().toISOString(),
@@ -455,27 +456,61 @@ app.get(['/api/health', '/api/healthz', '/health', '/healthz'], (req, res) => {
   });
 });
 
+// In-memory coalesced deep health state (10s TTL + singleflight promise)
+// Guarantees at most ONE live Redis TCP PING per 10 seconds per pod even under distributed multi-IP floods.
+const DEEP_HEALTH_CACHE_TTL_MS = 10_000;
+let cachedDeepHealth = null;
+let cachedDeepHealthExpiresAt = 0;
+let inflightDeepHealth = null;
+
+const getCoalescedDeepHealth = async () => {
+  const now = Date.now();
+  if (cachedDeepHealth && now < cachedDeepHealthExpiresAt) {
+    return cachedDeepHealth;
+  }
+  if (inflightDeepHealth) {
+    return inflightDeepHealth;
+  }
+
+  inflightDeepHealth = (async () => {
+    try {
+      const dbConnected = isConnected();
+      const redisConfigured = isRedisConfigured();
+      const redisReachable = await checkRedisConnection();
+      const redisStatus = !redisConfigured ? 'not_configured' : (redisReachable ? 'connected' : 'unreachable');
+
+      // Service is healthy if DB is up. Redis degraded is non-fatal (falls back to in-memory).
+      const allOk = dbConnected;
+      const result = {
+        statusCode: allOk ? 200 : 503,
+        body: {
+          status: allOk ? 'ok' : 'degraded',
+          timestamp: new Date().toISOString(),
+          uptime: process.uptime(),
+          services: {
+            database: dbConnected ? 'connected' : 'disconnected',
+            redis: redisStatus,
+          },
+        },
+      };
+      cachedDeepHealth = result;
+      cachedDeepHealthExpiresAt = Date.now() + DEEP_HEALTH_CACHE_TTL_MS;
+      return result;
+    } finally {
+      inflightDeepHealth = null;
+    }
+  })();
+
+  return inflightDeepHealth;
+};
+
 // Deep health check - verifies database and Redis connectivity (also serves K8s /ready readiness probe)
 app.get(['/api/health/deep', '/api/ready', '/ready'], async (req, res) => {
-  const dbConnected = isConnected();
-
-  // Real Redis ping — checkRedisConnection() returns false if not configured
-  const redisConfigured = isRedisConfigured();
-  const redisReachable = await checkRedisConnection();
-  const redisStatus = !redisConfigured ? 'not_configured' : (redisReachable ? 'connected' : 'unreachable');
-
-  // Service is healthy if DB is up. Redis degraded is non-fatal (falls back to in-memory).
-  const allOk = dbConnected;
-  const statusCode = allOk ? 200 : 503;
-
+  const { statusCode, body } = await getCoalescedDeepHealth();
+  res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=5, stale-while-revalidate=5');
   res.status(statusCode).json({
-    status: allOk ? 'ok' : 'degraded',
-    timestamp: new Date().toISOString(),
+    ...body,
     uptime: process.uptime(),
-    services: {
-      database: dbConnected ? 'connected' : 'disconnected',
-      redis: redisStatus,
-    },
   });
 });
 

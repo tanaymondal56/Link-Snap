@@ -72,11 +72,12 @@ export const connectRedis = async () => {
             client.options.maxRetriesPerRequest = 3;
             client.options.retryStrategy = (times) => Math.min(times * 200, 5000);
 
-            // Programmatically enforce noeviction to prevent BullMQ job loss and warnings
+            // Enforce volatile-lru so TTL-bounded cache/rate-limit keys evict safely under memory pressure
+            // while persistent keys without TTL (BullMQ queues, Bloom filter bitsets) are never evicted.
             try {
-                await client.config('SET', 'maxmemory-policy', 'noeviction');
+                await client.config('SET', 'maxmemory-policy', 'volatile-lru');
             } catch (configErr) {
-                logger.warn('[Redis] Could not set maxmemory-policy to noeviction. If using managed Redis, ignore this. ' + configErr.message);
+                logger.warn('[Redis] Could not set maxmemory-policy to volatile-lru. If using managed Redis, ignore this. ' + configErr.message);
             }
 
             client.on('error', (err) => {

@@ -96,7 +96,7 @@ const localFallbackSendCommand = (args) => {
     return null;
 };
 
-const createRedisStore = (prefix) => {
+export const createRedisStore = (prefix) => {
     if (!isRedisConfigured()) return undefined;
 
     return new RedisStore({
@@ -589,12 +589,29 @@ export const passkeyHealthCheckLimiter = rateLimit({
 export const loginFailedThresholdLimiter = rateLimit({
     windowMs: 15 * 60 * 1000, // 15 minutes
     max: 5,
+    skipSuccessfulRequests: true, // Only count failed login attempts (4xx/5xx), never penalize shared-NAT successful logins
     store: createRedisStore('login_failed'),
     keyGenerator: (req) => getUserIP(req),
     validate: { keyGeneratorIpFallback: false },
     jailOnBreach: true,
     handler: (req, res) => {
         res.status(429).json({ message: 'Too many failed login attempts from this IP. Please try again later.' });
+    },
+    skip: (req) => isWhitelisted(getUserIP(req)),
+});
+
+// ─── DBSC Protocol Rate Limiting ─────────────────────────────────────────────
+// Protects /api/dbsc/registration and /api/dbsc/refresh against crypto CPU & DB write flooding
+export const dbscLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000, // 15 minutes
+    max: 30,
+    store: createRedisStore('dbsc'),
+    keyGenerator: (req) => getUserIP(req),
+    validate: { keyGeneratorIpFallback: false },
+    standardHeaders: true,
+    legacyHeaders: false,
+    handler: (req, res) => {
+        res.status(429).json({ error: 'Too many DBSC session requests. Please try again later.' });
     },
     skip: (req) => isWhitelisted(getUserIP(req)),
 });

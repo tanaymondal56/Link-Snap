@@ -3,11 +3,13 @@ import Url from '../models/Url.js';
 import logger from '../utils/logger.js';
 import { TIERS, getEffectiveTier } from '../services/subscriptionService.js';
 import { redisGet, redisSet, redisIncr } from '../config/redis.js';
+import { applyJitter, coalesceInflight } from '../services/cacheService.js';
 import zlib from 'node:zlib';
 import { promisify } from 'node:util';
 
 const gzipAsync = promisify(zlib.gzip);
 const gunzipAsync = promisify(zlib.gunzip);
+const inflightAnalytics = new Map();
 
 // Cache analytics for 3 minutes — short enough to feel near-real-time,
 // long enough to eliminate redundant aggregations on rapid dashboard refreshes.
@@ -180,85 +182,90 @@ export const getUrlAnalytics = async (req, res) => {
             return { $match: conditions };
         };
         
-        // 5. Aggregate Data — Single roundtrip $facet pipeline with timezone-aware date bucketing
-        const [aggregationResult] = await Analytics.aggregate([
-            matchStage(),
-            {
-                $facet: {
-                    clicksByDate: [
-                        {
-                            $group: {
-                                _id: { $dateToString: { format: "%Y-%m-%d", date: "$timestamp", timezone: validTz } },
-                                count: { $sum: 1 }
-                            }
-                        },
-                        { $sort: { _id: 1 } }
-                    ],
-                    clicksByDevice: [
-                        { $group: { _id: "$device", count: { $sum: 1 } } },
-                        { $sort: { count: -1 } },
-                        { $limit: 5 }
-                    ],
-                    clicksByLocation: [
-                        { $group: { _id: "$country", count: { $sum: 1 } } },
-                        { $sort: { count: -1 } },
-                        { $limit: 10 }
-                    ],
-                    clicksByBrowser: [
-                        { $group: { _id: "$browser", count: { $sum: 1 } } },
-                        { $sort: { count: -1 } },
-                        { $limit: 5 }
-                    ],
-                    clicksByDeviceMatch: [
-                        { $match: { deviceMatchType: { $ne: null } } },
-                        { $group: { _id: "$deviceMatchType", count: { $sum: 1 } } },
-                        { $sort: { count: -1 } }
-                    ],
-                    clicksByReferrer: [
-                        {
-                            $group: {
-                                _id: {
-                                    $cond: [
-                                        { $eq: [{ $ifNull: ["$referrer", ""] }, ""] },
-                                        "direct",
-                                        "$referrer"
-                                    ]
-                                },
-                                count: { $sum: 1 }
-                            }
-                        },
-                        { $sort: { count: -1 } },
-                        { $limit: 10 }
-                    ]
+        // 5. Aggregate Data — Single roundtrip $facet pipeline with singleflight coalescing (prevents Cache Stampede)
+        const analyticsData = await coalesceInflight(inflightAnalytics, cacheKey, async () => {
+            const [aggregationResult] = await Analytics.aggregate([
+                matchStage(),
+                {
+                    $facet: {
+                        clicksByDate: [
+                            {
+                                $group: {
+                                    _id: { $dateToString: { format: "%Y-%m-%d", date: "$timestamp", timezone: validTz } },
+                                    count: { $sum: 1 }
+                                }
+                            },
+                            { $sort: { _id: 1 } }
+                        ],
+                        clicksByDevice: [
+                            { $group: { _id: "$device", count: { $sum: 1 } } },
+                            { $sort: { count: -1 } },
+                            { $limit: 5 }
+                        ],
+                        clicksByLocation: [
+                            { $group: { _id: "$country", count: { $sum: 1 } } },
+                            { $sort: { count: -1 } },
+                            { $limit: 10 }
+                        ],
+                        clicksByBrowser: [
+                            { $group: { _id: "$browser", count: { $sum: 1 } } },
+                            { $sort: { count: -1 } },
+                            { $limit: 5 }
+                        ],
+                        clicksByDeviceMatch: [
+                            { $match: { deviceMatchType: { $ne: null } } },
+                            { $group: { _id: "$deviceMatchType", count: { $sum: 1 } } },
+                            { $sort: { count: -1 } }
+                        ],
+                        clicksByReferrer: [
+                            {
+                                $group: {
+                                    _id: {
+                                        $cond: [
+                                            { $eq: [{ $ifNull: ["$referrer", ""] }, ""] },
+                                            "direct",
+                                            "$referrer"
+                                        ]
+                                    },
+                                    count: { $sum: 1 }
+                                }
+                            },
+                            { $sort: { count: -1 } },
+                            { $limit: 10 }
+                        ]
+                    }
                 }
-            }
-        ]);
+            ]);
 
-        const analyticsData = {
-            clicksByDate: aggregationResult?.clicksByDate || [],
-            clicksByDevice: aggregationResult?.clicksByDevice || [],
-            clicksByLocation: aggregationResult?.clicksByLocation || [],
-            clicksByBrowser: aggregationResult?.clicksByBrowser || [],
-            clicksByDeviceMatch: aggregationResult?.clicksByDeviceMatch || [],
-            clicksByReferrer: aggregationResult?.clicksByReferrer || [],
-        };
+            const computed = {
+                clicksByDate: aggregationResult?.clicksByDate || [],
+                clicksByDevice: aggregationResult?.clicksByDevice || [],
+                clicksByLocation: aggregationResult?.clicksByLocation || [],
+                clicksByBrowser: aggregationResult?.clicksByBrowser || [],
+                clicksByDeviceMatch: aggregationResult?.clicksByDeviceMatch || [],
+                clicksByReferrer: aggregationResult?.clicksByReferrer || [],
+            };
 
-        // 5. Store aggregated analytics in Redis (fire-and-forget, don't block response)
-        (async () => {
-            try {
-                const payloadString = JSON.stringify(analyticsData);
-                // Compress payloads larger than 50KB
-                if (payloadString.length > 50000) {
-                    const compressed = await gzipAsync(payloadString);
-                    const base64Str = compressed.toString('base64');
-                    await redisSet(cacheKey, ANALYTICS_TTL, 'gzip:' + base64Str);
-                } else {
-                    await redisSet(cacheKey, ANALYTICS_TTL, analyticsData);
+            // Store aggregated analytics in Redis with TTL jitter (fire-and-forget, don't block response)
+            (async () => {
+                try {
+                    const ttl = applyJitter(ANALYTICS_TTL, 0.15);
+                    const payloadString = JSON.stringify(computed);
+                    // Compress payloads larger than 50KB
+                    if (payloadString.length > 50000) {
+                        const compressed = await gzipAsync(payloadString);
+                        const base64Str = compressed.toString('base64');
+                        await redisSet(cacheKey, ttl, 'gzip:' + base64Str);
+                    } else {
+                        await redisSet(cacheKey, ttl, computed);
+                    }
+                } catch (err) {
+                    logger.warn(`[Analytics] Cache set failed for ${shortId}: ${err.message}`);
                 }
-            } catch (err) {
-                logger.warn(`[Analytics] Cache set failed for ${shortId}: ${err.message}`);
-            }
-        })();
+            })();
+
+            return computed;
+        });
 
         res.json({ url, analytics: analyticsData });
 

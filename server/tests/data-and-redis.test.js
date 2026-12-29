@@ -350,5 +350,51 @@ describe('Redis helpers & export contracts', () => {
         }
         assert.equal(typeof cacheDefault.invalidateUserCaches, 'function');
         assert.equal(typeof cacheDefault.invalidateSubscription, 'function');
+        assert.equal(typeof cacheDefault.applyJitter, 'function');
+        assert.equal(typeof cacheDefault.coalesceInflight, 'function');
+        assert.equal(typeof cacheDefault.setNegative, 'function');
+    });
+});
+
+describe('Cache stampede, penetration & avalanche guards', () => {
+    it('applyJitter bounds TTL within expected ±jitterFactor range and >= 1', () => {
+        for (let i = 0; i < 50; i++) {
+            const ttl = cacheDefault.applyJitter(600, 0.15);
+            assert.ok(ttl >= 510 && ttl <= 690, `expected 510..690, got ${ttl}`);
+        }
+        assert.equal(cacheDefault.applyJitter(0), 1);
+        assert.equal(cacheDefault.applyJitter(-10), 1);
+    });
+
+    it('coalesceInflight deduplicates concurrent calls for the same key and cleans up after resolution', async () => {
+        const map = new Map();
+        let invocations = 0;
+        const loader = async () => {
+            invocations++;
+            await new Promise((r) => setTimeout(r, 15));
+            return { value: 'shared-result' };
+        };
+
+        const results = await Promise.all([
+            cacheDefault.coalesceInflight(map, 'hot-key', loader),
+            cacheDefault.coalesceInflight(map, 'hot-key', loader),
+            cacheDefault.coalesceInflight(map, 'hot-key', loader),
+        ]);
+
+        assert.equal(invocations, 1);
+        assert.equal(map.size, 0);
+        for (const r of results) {
+            assert.deepEqual(r, { value: 'shared-result' });
+        }
+    });
+
+    it('setNegative stores a __notFound sentinel in fallback cache that invalidateCache clears', async () => {
+        await cacheDefault.setNegative('missing-slug-xyz', 60);
+        const cached = await getFromCache('missing-slug-xyz');
+        assert.deepEqual(cached, { __notFound: true });
+
+        await invalidateCache('missing-slug-xyz');
+        const afterInvalidate = await getFromCache('missing-slug-xyz');
+        assert.equal(afterInvalidate, null);
     });
 });

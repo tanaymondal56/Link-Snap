@@ -1,6 +1,9 @@
 import { redisGet, redisSet, redisDel } from '../config/redis.js';
+import { applyJitter, coalesceInflight } from '../services/cacheService.js';
 import Settings from '../models/Settings.js';
 import logger from './logger.js';
+
+const inflightSettings = new Map();
 
 /**
  * Cached Settings singleton helper.
@@ -44,21 +47,23 @@ export const getSettings = async () => {
     const cached = await redisGet(SETTINGS_KEY);
     if (cached) return cached;
 
-    // 2. Cache miss (or Redis unavailable) — fetch from MongoDB
-    let settings;
-    try {
-        settings = await Settings.findOne().lean();
-    } catch (err) {
-        logger.error(`[Settings] MongoDB fallback failed: ${err.message}`);
-        return null;
-    }
+    // 2. Cache miss (or Redis unavailable) — coalesce concurrent MongoDB reads
+    return coalesceInflight(inflightSettings, SETTINGS_KEY, async () => {
+        let settings;
+        try {
+            settings = await Settings.findOne().lean();
+        } catch (err) {
+            logger.error(`[Settings] MongoDB fallback failed: ${err.message}`);
+            return null;
+        }
 
-    // 3. Re-populate cache for next request
-    if (settings) {
-        await redisSet(SETTINGS_KEY, SETTINGS_TTL, settings);
-    }
+        // 3. Re-populate cache for next request with jitter
+        if (settings) {
+            await redisSet(SETTINGS_KEY, applyJitter(SETTINGS_TTL), settings);
+        }
 
-    return settings;
+        return settings;
+    });
 };
 
 /**

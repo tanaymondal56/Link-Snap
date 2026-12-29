@@ -81,12 +81,11 @@ spec:
             - /etc/redis-runtime/redis.conf
             - "--maxmemory"
             - "200mb"
-            # NOTE: noeviction (NOT allkeys-lru) is intentional. The backend
-            # (server/config/redis.js) programmatically enforces `noeviction` on
-            # every connection to protect BullMQ job data from being evicted.
-            # allkeys-lru would let Redis evict queued webhook/job keys mid-flight.
+            # NOTE: volatile-lru (NOT allkeys-lru or noeviction) allows Redis to
+            # evict TTL-bounded cache/rate-limit keys under memory pressure while
+            # NEVER evicting persistent keys without TTL (BullMQ queues, Bloom filters).
             - "--maxmemory-policy"
-            - "noeviction"
+            - "volatile-lru"
             - "--save"
             - ""         # Disable AOF/RDB persistence — pure cache, ephemeral
           livenessProbe:

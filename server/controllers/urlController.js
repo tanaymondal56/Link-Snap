@@ -3,7 +3,7 @@ import Url from '../models/Url.js';
 import User from '../models/User.js';
 import { z } from 'zod';
 import bcrypt from 'bcryptjs';
-import { invalidateCache, getSubscriptionCache, setSubscriptionCache } from '../services/cacheService.js';
+import { invalidateCache, getSubscriptionCache, setSubscriptionCache, applyJitter, coalesceInflight } from '../services/cacheService.js';
 import { redisGet, redisSet, redisDel } from '../config/redis.js';
 import { isReservedWord } from '../config/reservedWords.js';
 import { isValidUrl } from '../utils/regexUtils.js';
@@ -395,10 +395,12 @@ const createShortUrl = async (req, res, next) => {
                 lastCheckedAt: initialLastCheckedAt,
             });
             
-            // Add identifiers to URLs Bloom Filter
+            // Add identifiers to URLs Bloom Filter & evict any 60s negative-cache sentinel
             bloomAdd('urls', newUrl.shortId).catch(() => {});
+            invalidateCache(newUrl.shortId).catch(() => {});
             if (newUrl.customAlias) {
                 bloomAdd('urls', newUrl.customAlias).catch(() => {});
+                invalidateCache(newUrl.customAlias).catch(() => {});
             }
         } catch (err) {
             // Handle race conditions where another pod creates the same custom alias at the exact same millisecond
@@ -457,88 +459,95 @@ const createShortUrl = async (req, res, next) => {
     }
 };
 
+const inflightOverviewRequests = new Map();
+
 // @desc    Get Dashboard Overview Stats (single $facet aggregation + 60s Redis cache)
 // @route   GET /api/url/overview-stats
 // @access  Private
 const getOverviewStats = async (req, res, next) => {
     try {
         const userId = req.user._id;
-        const cacheKey = `ls:overview:${userId}`;
+        const userIdStr = String(userId);
+        const cacheKey = `ls:overview:${userIdStr}`;
 
         const cached = await redisGet(cacheKey).catch(() => null);
         if (cached) {
             return res.json(cached);
         }
 
-        const ownerObjectId = new mongoose.Types.ObjectId(userId);
-        const now = new Date();
-        const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
+        const payload = await coalesceInflight(inflightOverviewRequests, userIdStr, async () => {
+            const ownerObjectId = new mongoose.Types.ObjectId(userId);
+            const now = new Date();
+            const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
 
-        const linkProjection = {
-            _id: 1,
-            shortId: 1,
-            customAlias: 1,
-            originalUrl: 1,
-            title: 1,
-            clicks: 1,
-            isActive: 1,
-            createdAt: 1,
-            expiresAt: 1,
-            safetyStatus: 1,
-        };
+            const linkProjection = {
+                _id: 1,
+                shortId: 1,
+                customAlias: 1,
+                originalUrl: 1,
+                title: 1,
+                clicks: 1,
+                isActive: 1,
+                createdAt: 1,
+                expiresAt: 1,
+                safetyStatus: 1,
+            };
 
-        const [facetResult] = await Url.aggregate([
-            { $match: { createdBy: ownerObjectId } },
-            {
-                $facet: {
-                    summary: [
-                        {
-                            $group: {
-                                _id: null,
-                                totalLinks: { $sum: 1 },
-                                totalClicks: { $sum: { $ifNull: ['$clicks', 0] } },
-                                linksThisMonth: {
-                                    $sum: { $cond: [{ $gte: ['$createdAt', startOfMonth] }, 1, 0] }
-                                },
-                                clicksThisMonth: {
-                                    $sum: {
-                                        $cond: [
-                                            { $gte: ['$createdAt', startOfMonth] },
-                                            { $ifNull: ['$clicks', 0] },
-                                            0
-                                        ]
+            const [facetResult] = await Url.aggregate([
+                { $match: { createdBy: ownerObjectId } },
+                {
+                    $facet: {
+                        summary: [
+                            {
+                                $group: {
+                                    _id: null,
+                                    totalLinks: { $sum: 1 },
+                                    totalClicks: { $sum: { $ifNull: ['$clicks', 0] } },
+                                    linksThisMonth: {
+                                        $sum: { $cond: [{ $gte: ['$createdAt', startOfMonth] }, 1, 0] }
+                                    },
+                                    clicksThisMonth: {
+                                        $sum: {
+                                            $cond: [
+                                                { $gte: ['$createdAt', startOfMonth] },
+                                                { $ifNull: ['$clicks', 0] },
+                                                0
+                                            ]
+                                        }
                                     }
                                 }
                             }
-                        }
-                    ],
-                    recentLinks: [
-                        { $sort: { createdAt: -1 } },
-                        { $limit: 5 },
-                        { $project: linkProjection }
-                    ],
-                    topLinks: [
-                        { $sort: { clicks: -1, createdAt: -1 } },
-                        { $limit: 5 },
-                        { $project: linkProjection }
-                    ]
+                        ],
+                        recentLinks: [
+                            { $sort: { createdAt: -1 } },
+                            { $limit: 5 },
+                            { $project: linkProjection }
+                        ],
+                        topLinks: [
+                            { $sort: { clicks: -1, createdAt: -1 } },
+                            { $limit: 5 },
+                            { $project: linkProjection }
+                        ]
+                    }
                 }
-            }
-        ]);
+            ]);
 
-        const summary = facetResult?.summary?.[0] || {};
-        const payload = {
-            stats: {
-                totalLinks: summary.totalLinks || 0,
-                totalClicks: summary.totalClicks || 0,
-                linksThisMonth: summary.linksThisMonth || 0,
-                clicksThisMonth: summary.clicksThisMonth || 0,
-            },
-            recentLinks: facetResult?.recentLinks || [],
-            topLinks: facetResult?.topLinks || [],
-        };
+            const summary = facetResult?.summary?.[0] || {};
+            const computed = {
+                stats: {
+                    totalLinks: summary.totalLinks || 0,
+                    totalClicks: summary.totalClicks || 0,
+                    linksThisMonth: summary.linksThisMonth || 0,
+                    clicksThisMonth: summary.clicksThisMonth || 0,
+                },
+                recentLinks: facetResult?.recentLinks || [],
+                topLinks: facetResult?.topLinks || [],
+            };
 
-        await redisSet(cacheKey, 60, payload).catch(() => {});
+            await redisSet(cacheKey, applyJitter(60), computed).catch(() => {});
+            return computed;
+        });
+
         res.json(payload);
     } catch (error) {
         next(error);

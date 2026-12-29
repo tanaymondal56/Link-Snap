@@ -2,6 +2,9 @@ import jwt from 'jsonwebtoken';
 import User from '../models/User.js';
 import MasterAdmin from '../models/MasterAdmin.js';
 import { redisGet, redisSet, getRedisClient } from '../config/redis.js';
+import { applyJitter, coalesceInflight } from '../services/cacheService.js';
+
+const inflightUserLookups = new Map();
 import logger from '../utils/logger.js';
 
 const protect = async (req, res, next) => {
@@ -75,18 +78,22 @@ const protect = async (req, res, next) => {
           if (userData) {
               req.user = User.hydrate(userData);
           } else {
-              const dbUser = await User.findById(decoded.id).select('-password -refreshTokens');
+              const userObj = await coalesceInflight(inflightUserLookups, String(decoded.id), async () => {
+                  const dbUser = await User.findById(decoded.id).select('-password -refreshTokens');
+                  if (!dbUser) return null;
+                  const plain = dbUser.toObject();
+                  if (redis) {
+                      await redisSet(cacheKey, applyJitter(300), plain);
+                  }
+                  return plain;
+              });
 
-              if (!dbUser) {
+              if (!userObj) {
                 res.status(401);
                 throw new Error('User not found');
               }
 
-              req.user = dbUser;
-
-              if (redis) {
-                  await redisSet(cacheKey, 300, dbUser.toObject());
-              }
+              req.user = User.hydrate(userObj);
           }
 
           if (!req.user.isActive) {
