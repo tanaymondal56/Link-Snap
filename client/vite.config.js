@@ -99,9 +99,10 @@ export default defineConfig(async ({ mode }) => {
         threshold: 10240, // Only compress files > 10KB
         deleteOriginFile: false, // Keep original files
       }), VitePWA({
-        // Use prompt mode to show mandatory update dialog
-        // The new SW will wait until user clicks Update
-        registerType: 'prompt',
+        // autoUpdate + skipWaiting:true ensures new SWs activate immediately inside install,
+        // preventing iOS Safari standalone PWAs from ever getting wedged in registration.waiting.
+        // Our custom onNeedReload handler in pwa.js surfaces the update prompt once per activated update.
+        registerType: 'autoUpdate',
         // Use the hook/manual registration path only; avoid injected scripts that can trip CSP
         injectRegister: false,
         workbox: {
@@ -135,10 +136,9 @@ export default defineConfig(async ({ mode }) => {
             /^\/(?!(login|register|verify-email|verify-otp|forgot-password|reset-password|account-suspended|pricing|redeem|terms|privacy|cookies|changelog|roadmap|easter|dev|404|teapot|u|dashboard|admin|admin-console)(?=$|\/))[a-zA-Z0-9_-]{1,50}$/, // Short URL patterns
             /^\/(?!(login|register|verify-email|verify-otp|forgot-password|reset-password|account-suspended|pricing|redeem|terms|privacy|cookies|changelog|roadmap|easter|dev|404|teapot|u|dashboard|admin|admin-console)(?=$|\/))[a-zA-Z0-9_-]{1,50}\+$/, // Preview URL patterns
           ],
-          // IMPORTANT: Must be false for prompt mode!
-          // skipWaiting:false means new SW waits until updateServiceWorker(true) is called
-          skipWaiting: false,
-          // clientsClaim:true means activated SW immediately controls all clients for instant offline readiness
+          // skipWaiting:true + clientsClaim:true activates new SWs immediately without getting stuck
+          // in waiting state on iOS Safari standalone PWAs
+          skipWaiting: true,
           clientsClaim: true,
           // Force SW update when any precached file changes
           cleanupOutdatedCaches: true,
@@ -212,18 +212,10 @@ export default defineConfig(async ({ mode }) => {
             },
           ],
         },
+        // Icons/images are already matched by globPatterns above; only list non-globbed assets here
+        // to avoid duplicate entries in dist/sw.js precache manifest.
         includeAssets: [
-          'favicon.ico',
-          'favicon.svg',
-          'favicon-32x32.png',
-          'favicon-16x16.png',
-          'apple-touch-icon.png',
-          'apple-touch-icon-180x180.png',
           'robots.txt',
-          'pwa-64x64.png',
-          'pwa-192x192.png',
-          'pwa-512x512.png',
-          'maskable-icon-512x512.png',
         ],
         manifest: {
           id: '/',

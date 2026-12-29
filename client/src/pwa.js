@@ -36,16 +36,13 @@ export const checkForPWAUpdate = (force = false) => {
   if (!force && now - lastUpdateCheckAt < UPDATE_CHECK_THROTTLE_MS) return;
   lastUpdateCheckAt = now;
 
-  if (swRegistration.waiting) {
-    notifyNeedRefresh();
-  }
   swRegistration.update().catch(() => {});
 };
 
 /**
- * Returns true if a waiting Service Worker was already detected before lazy UI mounted.
+ * Returns true if an activated SW update is waiting for the user to reload.
  */
-export const hasPendingPWAUpdate = () => pendingRefresh || Boolean(swRegistration?.waiting);
+export const hasPendingPWAUpdate = () => pendingRefresh;
 
 /**
  * Initialize and register Service Worker immediately on app startup.
@@ -58,6 +55,12 @@ export const initPWA = () => {
   try {
     updateSWFn = registerSW({
       immediate: true,
+      onNeedReload() {
+        // Fired by vite-plugin-pwa (autoUpdate mode) ONLY once when a newly deployed SW
+        // has finished activating and controlling the client.
+        console.log('[PWA] New service worker activated, notifying UI to reload');
+        notifyNeedRefresh();
+      },
       onNeedRefresh() {
         console.log('[PWA] New service worker ready, dispatching update notification');
         notifyNeedRefresh();
@@ -69,11 +72,6 @@ export const initPWA = () => {
       onRegisteredSW(swScriptUrl, registration) {
         if (!registration) return;
         swRegistration = registration;
-
-        // If a waiting SW already exists on startup (common on iOS standalone PWAs), surface it immediately
-        if (registration.waiting) {
-          notifyNeedRefresh();
-        }
 
         // Immediate update check on startup
         checkForPWAUpdate(true);
@@ -110,9 +108,11 @@ export const initPWA = () => {
 };
 
 /**
- * Trigger immediate activation of the waiting service worker.
- * Handles iOS Safari standalone PWA quirks where `workbox-window`'s `controlling` event
- * may not fire with `isUpdate: true` or a waiting worker may wedge across suspended sessions.
+ * Reload the app into the newly activated service worker.
+ * With registerType: 'autoUpdate' + skipWaiting: true, new SWs activate immediately
+ * so `reg.waiting` is normally null. If a legacy waiting worker is present during a
+ * one-time upgrade from an older `prompt`-mode build, wait for it to activate before
+ * reloading so the swap is never aborted mid-flight on iOS Safari.
  */
 export const updateAppServiceWorker = async (reloadPage = true) => {
   pendingRefresh = false;
@@ -136,68 +136,43 @@ export const updateAppServiceWorker = async (reloadPage = true) => {
     const waiting = reg?.waiting;
 
     if (!waiting) {
-      // No waiting worker (e.g. API-only version bump) — simply reload once
       doReload();
       return;
     }
 
-    // Wait for the waiting SW to actually take control (or activate) before reloading
-    const activated = await new Promise((resolve) => {
+    await new Promise((resolve) => {
       let settled = false;
-      const finish = (ok) => {
+      const finish = () => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
-        navigator.serviceWorker.removeEventListener('controllerchange', onControllerChange);
+        navigator.serviceWorker.removeEventListener('controllerchange', finish);
         waiting.removeEventListener('statechange', onStateChange);
-        resolve(ok);
+        resolve();
       };
 
-      const onControllerChange = () => finish(true);
       const onStateChange = () => {
         if (waiting.state === 'activated' || waiting.state === 'redundant') {
-          finish(waiting.state === 'activated');
+          finish();
         }
       };
 
-      navigator.serviceWorker.addEventListener('controllerchange', onControllerChange, { once: true });
+      navigator.serviceWorker.addEventListener('controllerchange', finish, { once: true });
       waiting.addEventListener('statechange', onStateChange);
+      const timer = setTimeout(finish, 3500);
 
-      const timer = setTimeout(() => finish(false), 3500);
-
-      // Post SKIP_WAITING directly to the waiting worker (reliable on iOS standalone PWAs)
       try {
         waiting.postMessage({ type: 'SKIP_WAITING' });
       } catch {
-        // Fallback to registerSW's wrapper if direct postMessage fails
         if (updateSWFn) {
           Promise.resolve(updateSWFn(false)).catch(() => {});
         }
+        finish();
       }
     });
-
-    // iOS Safari recovery: if the waiting worker stayed wedged after 3.5s, unregister it and
-    // clear precache storage so the reload fetches fresh assets instead of looping infinitely.
-    if (!activated) {
-      console.warn('[PWA] Waiting SW did not activate within 3.5s — resetting stuck registration');
-      try {
-        await reg.unregister();
-        if ('caches' in window) {
-          const keys = await caches.keys();
-          await Promise.all(
-            keys
-              .filter((k) => k.includes('precache') || k.startsWith('workbox-'))
-              .map((k) => caches.delete(k))
-          );
-        }
-      } catch (resetErr) {
-        console.warn('[PWA] Failed to reset stuck SW:', resetErr);
-      }
-    }
-
-    doReload();
-  } catch (err) {
-    console.warn('[PWA] updateAppServiceWorker error:', err);
-    doReload();
+  } catch {
+    // Ignore errors and fall through to reload
   }
+
+  doReload();
 };

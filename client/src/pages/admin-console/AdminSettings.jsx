@@ -417,97 +417,8 @@ const AdminSettings = () => {
           </div>
         </BentoCard>
 
-        {/* Bot Protection (Cloudflare Turnstile) */}
-        <BentoCard
-          title="Bot Protection (Cloudflare Turnstile)"
-          icon={Shield}
-          variant="default"
-          className="col-span-1 lg:col-span-2"
-        >
-          <div className="mt-4 space-y-4">
-            <div className="p-4 rounded-xl bg-white/5 border border-white/10 space-y-4">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                <div className="space-y-1">
-                  <h3 className="font-medium text-white flex items-center gap-2">
-                    Cloudflare Turnstile (Anonymous Shortening)
-                  </h3>
-                  <p className="text-sm text-gray-400">
-                    Require a Cloudflare Turnstile challenge for guest (logged-out) URL shortening on the landing page. Signed-in users are unaffected.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={Boolean(settings.turnstileAnonEnabled)}
-                  onClick={handleToggleTurnstile}
-                  disabled={
-                    togglingTurnstile ||
-                    (!settings.turnstileAnonEnabled &&
-                      !(
-                        settings.turnstileSecretConfigured &&
-                        settings.turnstileSiteKeyConfigured
-                      ))
-                  }
-                  className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 focus:ring-offset-gray-900 disabled:opacity-40 disabled:cursor-not-allowed ${
-                    settings.turnstileAnonEnabled ? 'bg-blue-600' : 'bg-gray-700'
-                  }`}
-                >
-                  <span
-                    className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
-                      settings.turnstileAnonEnabled ? 'translate-x-6' : 'translate-x-1'
-                    }`}
-                  />
-                </button>
-              </div>
-
-              {/* Server Env Key Readiness Badges */}
-              <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-white/5 text-xs">
-                <span className="text-gray-500 font-medium mr-1">Server Keys:</span>
-                <span
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border font-mono ${
-                    settings.turnstileSiteKeyConfigured
-                      ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/20'
-                      : 'bg-red-500/10 text-red-300 border-red-500/20'
-                  }`}
-                >
-                  {settings.turnstileSiteKeyConfigured ? (
-                    <CheckCircle size={12} />
-                  ) : (
-                    <AlertTriangle size={12} />
-                  )}
-                  TURNSTILE_SITE_KEY: {settings.turnstileSiteKeyConfigured ? 'Configured' : 'Missing'}
-                </span>
-                <span
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border font-mono ${
-                    settings.turnstileSecretConfigured
-                      ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/20'
-                      : 'bg-red-500/10 text-red-300 border-red-500/20'
-                  }`}
-                >
-                  {settings.turnstileSecretConfigured ? (
-                    <CheckCircle size={12} />
-                  ) : (
-                    <AlertTriangle size={12} />
-                  )}
-                  TURNSTILE_SECRET_KEY: {settings.turnstileSecretConfigured ? 'Configured' : 'Missing'}
-                </span>
-              </div>
-
-              {!(settings.turnstileSecretConfigured && settings.turnstileSiteKeyConfigured) && (
-                <p className="text-xs text-amber-300/80 flex items-start gap-2 bg-amber-500/10 border border-amber-500/20 rounded-lg p-3">
-                  <AlertTriangle size={14} className="shrink-0 mt-0.5" />
-                  <span>
-                    Set both <code className="font-mono text-amber-200">TURNSTILE_SITE_KEY</code> and{' '}
-                    <code className="font-mono text-amber-200">TURNSTILE_SECRET_KEY</code> in your server environment / K8s secret before turning this ON.
-                  </span>
-                </p>
-              )}
-            </div>
-          </div>
-        </BentoCard>
-
         {/* Email Configuration */}
-        <BentoCard title="Email Configuration" icon={Mail} variant="default" className="row-span-2">
+        <BentoCard title="Email Configuration" icon={Mail} variant="default">
           <form onSubmit={handleSaveEmailConfig} className="mt-4 space-y-4">
             <div className="grid grid-cols-2 gap-4">
               <div className="col-span-2">
@@ -637,6 +548,95 @@ const AdminSettings = () => {
                 Send
               </button>
             </form>
+          </div>
+        </BentoCard>
+
+        {/* Bot Protection (Cloudflare Turnstile) */}
+        <BentoCard
+          title="Bot Protection (Cloudflare Turnstile)"
+          icon={Shield}
+          variant="default"
+          className="col-span-1 lg:col-span-2"
+        >
+          <div className="mt-4 space-y-4">
+            <div className="p-4 rounded-xl bg-white/5 border border-white/10 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="space-y-1">
+                  <h3 className="font-medium text-white flex items-center gap-2">
+                    Cloudflare Turnstile (Anonymous Shortening)
+                  </h3>
+                  <p className="text-sm text-gray-400">
+                    Require a Cloudflare Turnstile challenge for guest (logged-out) URL shortening on the landing page. Signed-in users are unaffected.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={Boolean(settings.turnstileAnonEnabled)}
+                  onClick={handleToggleTurnstile}
+                  disabled={
+                    togglingTurnstile ||
+                    (!settings.turnstileAnonEnabled &&
+                      !(
+                        settings.turnstileSecretConfigured &&
+                        settings.turnstileSiteKeyConfigured
+                      ))
+                  }
+                  className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 focus:ring-offset-gray-900 disabled:opacity-40 disabled:cursor-not-allowed ${
+                    settings.turnstileAnonEnabled ? 'bg-blue-600' : 'bg-gray-700'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
+                      settings.turnstileAnonEnabled ? 'translate-x-6' : 'translate-x-1'
+                    }`}
+                  />
+                </button>
+              </div>
+
+              {/* Server Env Key Readiness Badges */}
+              <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-white/5 text-xs">
+                <span className="text-gray-500 font-medium mr-1">Server Keys:</span>
+                <span
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border font-mono ${
+                    settings.turnstileSiteKeyConfigured
+                      ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/20'
+                      : 'bg-red-500/10 text-red-300 border-red-500/20'
+                  }`}
+                >
+                  {settings.turnstileSiteKeyConfigured ? (
+                    <CheckCircle size={12} />
+                  ) : (
+                    <AlertTriangle size={12} />
+                  )}
+                  TURNSTILE_SITE_KEY: {settings.turnstileSiteKeyConfigured ? 'Configured' : 'Missing'}
+                </span>
+                <span
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border font-mono ${
+                    settings.turnstileSecretConfigured
+                      ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/20'
+                      : 'bg-red-500/10 text-red-300 border-red-500/20'
+                  }`}
+                >
+                  {settings.turnstileSecretConfigured ? (
+                    <CheckCircle size={12} />
+                  ) : (
+                    <AlertTriangle size={12} />
+                  )}
+                  TURNSTILE_SECRET_KEY: {settings.turnstileSecretConfigured ? 'Configured' : 'Missing'}
+                </span>
+              </div>
+
+              {!(settings.turnstileSecretConfigured && settings.turnstileSiteKeyConfigured) && (
+                <p className="text-xs text-amber-300/80 flex items-start gap-2 bg-amber-500/10 border border-amber-500/20 rounded-lg p-3">
+                  <AlertTriangle size={14} className="shrink-0 mt-0.5" />
+                  <span>
+                    Set both <code className="font-mono text-amber-200">TURNSTILE_SITE_KEY</code> and{' '}
+                    <code className="font-mono text-amber-200">TURNSTILE_SECRET_KEY</code> in your server environment / K8s secret before turning this ON.
+                  </span>
+                </p>
+              )}
+            </div>
           </div>
         </BentoCard>
 

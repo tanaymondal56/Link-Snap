@@ -13,7 +13,6 @@ import {
   Shield,
   Globe,
   Lock,
-  Sparkles,
   ChevronLeft,
   ChevronRight,
 } from 'lucide-react';
@@ -421,15 +420,33 @@ const DashboardLayout = () => {
           </button>
 
           <div className="flex-1 px-4 flex items-center justify-end gap-3">
-            {/* Tier Perk Status Pill */}
+            {/* Minimalist Tier Status Indicator */}
             {userTier !== 'free' && (
               <div
                 data-covert-trigger="tester"
-                className="hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-full bg-white/5 border border-[var(--card-border)] text-xs font-semibold backdrop-blur-md shadow-sm transition-all hover:scale-105 cursor-pointer select-none"
+                title={
+                  userTier === 'pro'
+                    ? 'Pro Plan Active'
+                    : userTier === 'business'
+                      ? 'Business Plan Active'
+                      : 'Admin Access'
+                }
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/[0.04] hover:bg-white/[0.08] border border-[var(--card-border)] text-[11px] font-semibold tracking-wide transition-colors cursor-default select-none"
               >
-                <Sparkles className="w-3.5 h-3.5 text-[var(--stat-icon-color)]" />
-                <span className="bg-clip-text text-transparent" style={{ backgroundImage: `linear-gradient(to right, var(--accent-from), var(--accent-to))` }}>
-                  {userTier === 'pro' ? 'PRO UNLOCKED' : userTier === 'business' ? 'BUSINESS VIP' : 'ADMIN ACCESS'}
+                <span
+                  className="w-1.5 h-1.5 rounded-full shrink-0"
+                  style={{
+                    backgroundImage: 'linear-gradient(135deg, var(--accent-from), var(--accent-to))',
+                    boxShadow: '0 0 8px var(--accent-from)',
+                  }}
+                />
+                <span
+                  className="bg-clip-text text-transparent"
+                  style={{
+                    backgroundImage: 'linear-gradient(to right, var(--accent-from), var(--accent-to))',
+                  }}
+                >
+                  {userTier === 'pro' ? 'Pro' : userTier === 'business' ? 'Business' : 'Admin'}
                 </span>
               </div>
             )}

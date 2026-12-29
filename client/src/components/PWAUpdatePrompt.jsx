@@ -16,42 +16,13 @@ import {
   updateAppServiceWorker,
 } from '../pwa';
 
-const UPDATE_LOOP_KEY = 'pwa_update_attempt';
-const UPDATE_LOOP_WINDOW_MS = 60 * 1000;
-const MAX_UPDATE_ATTEMPTS = 2;
-
-const getRecentUpdateAttempts = () => {
-  try {
-    const raw = sessionStorage.getItem(UPDATE_LOOP_KEY);
-    if (!raw) return 0;
-    const parsed = JSON.parse(raw);
-    if (!parsed?.ts || Date.now() - parsed.ts > UPDATE_LOOP_WINDOW_MS) {
-      sessionStorage.removeItem(UPDATE_LOOP_KEY);
-      return 0;
-    }
-    return Number(parsed.count) || 0;
-  } catch {
-    return 0;
-  }
-};
-
-const recordUpdateAttempt = () => {
-  try {
-    const count = getRecentUpdateAttempts() + 1;
-    sessionStorage.setItem(UPDATE_LOOP_KEY, JSON.stringify({ count, ts: Date.now() }));
-  } catch {
-    // Ignore storage errors
-  }
-};
-
 const PWAUpdatePrompt = () => {
   const [isUpdating, setIsUpdating] = useState(false);
   const [isSimulated, setIsSimulated] = useState(false);
+  const [isDismissed, setIsDismissed] = useState(false);
   // Check PWA status on initial render
   const [isPWA] = useState(() => isStandalonePWA());
-  // Loop breaker: never trap the user in an endless reload loop if iOS refuses to swap SWs
-  const [loopSuppressed] = useState(() => getRecentUpdateAttempts() >= MAX_UPDATE_ATTEMPTS);
-  // Track if the SW signalled a new version is waiting (including events fired before lazy mount)
+  // Track if a newly deployed SW activated and signalled a reload is ready
   const [swNeedsRefresh, setSwNeedsRefresh] = useState(() => hasPendingPWAUpdate());
   const rawStoredVersion =
     typeof localStorage !== 'undefined' ? localStorage.getItem('app_version') : null;
@@ -65,11 +36,9 @@ const PWAUpdatePrompt = () => {
     Boolean(rawStoredVersion) && compareVersions(newVersion, currentVersion) > 0;
 
   // Show prompt when there's genuinely something new —
-  // either the API reports a newer version OR the SW flagged a waiting worker.
+  // either the API reports a newer version OR a newly activated SW requested a reload.
   const shouldBlock =
-    (!loopSuppressed || isSimulated) &&
-    (isPWA || isSimulated) &&
-    (hasVersionMismatch || swNeedsRefresh);
+    !isDismissed && (isPWA || isSimulated) && (hasVersionMismatch || swNeedsRefresh);
 
   // After a successful reload the versions should match — clear leftover flags
   // so the prompt doesn't reappear for the same version.
@@ -95,26 +64,20 @@ const PWAUpdatePrompt = () => {
     return () => document.removeEventListener('keydown', handleKeyDown, true);
   }, [shouldBlock]);
 
-  // Listen for background SW refresh signal from pwa.js and check for already-waiting SW on mount
+  // Listen for SW activation reload signal from pwa.js
   useEffect(() => {
     let active = true;
     const handleNeedRefresh = () => {
-      if (active) setSwNeedsRefresh(true);
+      if (active) {
+        setIsDismissed(false);
+        setSwNeedsRefresh(true);
+      }
     };
     window.addEventListener('pwa-need-refresh', handleNeedRefresh);
 
-    // Catch waiting SW already installed before this lazy component mounted (critical for iOS PWA)
     if (hasPendingPWAUpdate()) {
       setSwNeedsRefresh(true);
-    } else if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
-      navigator.serviceWorker
-        .getRegistration()
-        .then((reg) => {
-          if (active && reg?.waiting) {
-            setSwNeedsRefresh(true);
-          }
-        })
-        .catch(() => {});
+    } else {
       checkForPWAUpdate();
     }
 
@@ -139,22 +102,22 @@ const PWAUpdatePrompt = () => {
   const handleUpdate = async () => {
     setIsUpdating(true);
     try {
-      // Track reload attempts so a wedged iOS SW can never trap the user in an infinite loop
-      recordUpdateAttempt();
       // Clear all update flags so prompt doesn't re-appear after reload
       sessionStorage.removeItem('pwa_update_available');
-      // Set flag to show changelog after page reloads
-      setShowChangelogAfterUpdate(true);
-      // Update stored version to the new version
-      setStoredVersion(appVersion);
 
-      // Deterministically activate waiting SW (with stuck-SW recovery) and reload once
+      // Only advance stored version and show changelog modal on an actual version bump;
+      // avoids downgrading app_version to FALLBACK_VERSION if the API hasn't responded yet.
+      if (hasVersionMismatch) {
+        setShowChangelogAfterUpdate(true);
+        setStoredVersion(appVersion);
+      }
+
+      // Reload into the already-activated SW (or finish upgrading a legacy waiting SW first)
       await updateAppServiceWorker(true);
     } catch (error) {
       console.error('Failed to update:', error);
       setIsUpdating(false);
       setShowChangelogAfterUpdate(false);
-      // Restore the flag if update failed
       sessionStorage.setItem('pwa_update_available', 'true');
     }
   };
@@ -242,6 +205,19 @@ const PWAUpdatePrompt = () => {
                 </>
               )}
             </button>
+
+            {!isUpdating && (
+              <button
+                type="button"
+                onClick={() => {
+                  setIsDismissed(true);
+                  setSwNeedsRefresh(false);
+                }}
+                className="w-full mt-2 py-2 text-xs font-medium text-white/60 hover:text-white/90 transition-colors cursor-pointer"
+              >
+                Later
+              </button>
+            )}
           </div>
 
           {/* Progress bar for visual feedback */}
