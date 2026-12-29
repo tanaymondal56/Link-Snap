@@ -3,12 +3,14 @@ import { registerSW } from 'virtual:pwa-register';
 let updateSWFn = null;
 let swRegistration = null;
 let isRegistered = false;
+let listenersAttached = false;
 let pendingRefresh = false;
 let lastUpdateCheckAt = 0;
 
 const UPDATE_CHECK_THROTTLE_MS = 15 * 1000;
+const PERIODIC_UPDATE_INTERVAL_MS = 5 * 60 * 1000;
 
-const isStandalonePWA = () => {
+export const isStandalonePWA = () => {
   if (typeof window === 'undefined') return false;
   return (
     window.matchMedia('(display-mode: standalone)').matches ||
@@ -59,17 +61,6 @@ export const initPWA = () => {
       onNeedRefresh() {
         console.log('[PWA] New service worker ready, dispatching update notification');
         notifyNeedRefresh();
-
-        // If standard browser tab (not standalone installed PWA), auto-activate the waiting worker
-        // so that lazy chunk imports match the latest build assets without waiting for a manual prompt
-        if (!isStandalonePWA() && updateSWFn) {
-          console.log('[PWA] Standard browser mode detected - activating waiting service worker');
-          updateSWFn(false);
-        }
-      },
-      onNeedReload() {
-        console.log('[PWA] Service worker updated and controlling clients');
-        window.dispatchEvent(new CustomEvent('pwa-controller-changed'));
       },
       onOfflineReady() {
         console.log('[PWA] App precache complete - ready for offline usage');
@@ -87,6 +78,9 @@ export const initPWA = () => {
         // Immediate update check on startup
         checkForPWAUpdate(true);
 
+        if (listenersAttached) return;
+        listenersAttached = true;
+
         // iOS Safari freezes background setInterval timers when suspended —
         // check immediately whenever the PWA returns to foreground or reconnects
         const onResume = () => {
@@ -99,12 +93,12 @@ export const initPWA = () => {
         window.addEventListener('focus', () => checkForPWAUpdate());
         window.addEventListener('online', () => checkForPWAUpdate(true));
 
-        // Periodic fallback check every 60 seconds while active and online
+        // Lightweight periodic fallback check while active and online
         setInterval(() => {
           if (document.visibilityState === 'visible') {
             checkForPWAUpdate();
           }
-        }, 60 * 1000);
+        }, PERIODIC_UPDATE_INTERVAL_MS);
       },
       onRegisterError(err) {
         console.warn('[PWA] Service worker registration failed:', err);
@@ -121,7 +115,13 @@ export const initPWA = () => {
 export const updateAppServiceWorker = async (reloadPage = true) => {
   pendingRefresh = false;
 
-  // Directly nudge any waiting worker in case registerSW missed the reference (iOS standalone edge case)
+  if (updateSWFn) {
+    // virtual:pwa-register sends SKIP_WAITING to the waiting worker and reloads on controllerchange
+    await updateSWFn(reloadPage);
+    return;
+  }
+
+  // Fallback path if updateSWFn was not captured
   try {
     const reg =
       swRegistration ||
@@ -129,15 +129,21 @@ export const updateAppServiceWorker = async (reloadPage = true) => {
         ? await navigator.serviceWorker.getRegistration()
         : null);
     if (reg?.waiting) {
+      if (reloadPage && typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+        navigator.serviceWorker.addEventListener(
+          'controllerchange',
+          () => window.location.reload(),
+          { once: true }
+        );
+      }
       reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+      return;
     }
   } catch {
     // Ignore
   }
 
-  if (updateSWFn) {
-    await updateSWFn(reloadPage);
-  } else if (reloadPage && typeof window !== 'undefined') {
+  if (reloadPage && typeof window !== 'undefined') {
     window.location.reload();
   }
 };

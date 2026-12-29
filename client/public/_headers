@@ -64,11 +64,11 @@
   Cache-Control: public, max-age=0, must-revalidate
 
 /
-  Cache-Control: no-cache, no-store, must-revalidate
+  Cache-Control: no-cache, must-revalidate
   ! Access-Control-Allow-Origin
   ! Access-Control-Allow-Credentials
 
 /index.html
-  Cache-Control: no-cache, no-store, must-revalidate
+  Cache-Control: no-cache, must-revalidate
   ! Access-Control-Allow-Origin
   ! Access-Control-Allow-Credentials

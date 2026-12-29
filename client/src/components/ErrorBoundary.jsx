@@ -57,15 +57,17 @@ class ErrorBoundary extends Component {
   };
 
   handleGoHome = () => {
-    this.setState({ hasError: false, error: null, errorInfo: null, isOffline: false });
     if (typeof window !== 'undefined') {
       if (window.location.pathname !== '/') {
         window.history.pushState(null, '', '/');
         window.dispatchEvent(new PopStateEvent('popstate'));
       } else if (navigator.onLine) {
+        this.setState({ hasError: false, error: null, errorInfo: null, isOffline: false });
         window.location.reload();
+        return;
       }
     }
+    this.setState({ hasError: false, error: null, errorInfo: null, isOffline: false });
   };
 
   componentDidCatch(error, errorInfo) {

@@ -9,32 +9,30 @@ import {
   compareVersions,
 } from '../config/version';
 import { useAppVersion } from '../hooks/useAppVersion';
-import { hasPendingPWAUpdate, checkForPWAUpdate } from '../pwa';
-
-// Check if the app is running as an installed PWA (standalone mode or window-controls-overlay)
-const isInstalledPWA = () => {
-  if (typeof window === 'undefined') return false;
-  return (
-    window.matchMedia('(display-mode: standalone)').matches ||
-    window.matchMedia('(display-mode: window-controls-overlay)').matches ||
-    window.navigator.standalone === true ||
-    document.referrer.includes('android-app://')
-  );
-};
+import {
+  hasPendingPWAUpdate,
+  checkForPWAUpdate,
+  isStandalonePWA,
+  updateAppServiceWorker,
+} from '../pwa';
 
 const PWAUpdatePrompt = () => {
   const [isUpdating, setIsUpdating] = useState(false);
   const [isSimulated, setIsSimulated] = useState(false);
   // Check PWA status on initial render
-  const [isPWA] = useState(() => isInstalledPWA());
+  const [isPWA] = useState(() => isStandalonePWA());
   // Track if the SW signalled a new version is waiting (including events fired before lazy mount)
   const [swNeedsRefresh, setSwNeedsRefresh] = useState(() => hasPendingPWAUpdate());
+  const rawStoredVersion =
+    typeof localStorage !== 'undefined' ? localStorage.getItem('app_version') : null;
   const currentVersion = getStoredVersion();
   const appVersion = useAppVersion();
   const newVersion = appVersion;
 
-  // Strictly require newVersion > currentVersion (semver) to prevent infinite downgrade loops offline
-  const hasVersionMismatch = compareVersions(newVersion, currentVersion) > 0;
+  // Strictly require an existing stored version AND newVersion > currentVersion (semver)
+  // so brand-new installs don't trigger a false update prompt when FALLBACK_VERSION lags API
+  const hasVersionMismatch =
+    Boolean(rawStoredVersion) && compareVersions(newVersion, currentVersion) > 0;
 
   // Show prompt when there's genuinely something new —
   // either the API reports a newer version OR the SW flagged a waiting worker.
@@ -111,35 +109,18 @@ const PWAUpdatePrompt = () => {
     try {
       // Clear all update flags so prompt doesn't re-appear after reload
       sessionStorage.removeItem('pwa_update_available');
-      setSwNeedsRefresh(false);
       // Set flag to show changelog after page reloads
       setShowChangelogAfterUpdate(true);
       // Update stored version to the new version
       setStoredVersion(appVersion);
 
-      let reloaded = false;
-      const triggerReload = () => {
-        if (!reloaded) {
-          reloaded = true;
-          window.location.reload();
-        }
-      };
+      // Delegate SKIP_WAITING + controllerchange reload cleanly to pwa.js
+      await updateAppServiceWorker(true);
 
-      // Listen for the waiting SW to take control before reloading
-      if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
-        navigator.serviceWorker.addEventListener('controllerchange', triggerReload, { once: true });
-      }
-
-      // Tell the waiting Service Worker to skipWaiting
-      try {
-        const { updateAppServiceWorker } = await import('../pwa');
-        await updateAppServiceWorker(true);
-      } catch {
-        triggerReload();
-      }
-
-      // Safety fallback: if no waiting worker claims controller within 2s, force reload
-      setTimeout(triggerReload, 2000);
+      // Safety fallback: if this was an API-only version bump with no waiting SW, reload after 3s
+      setTimeout(() => {
+        window.location.reload();
+      }, 3000);
     } catch (error) {
       console.error('Failed to update:', error);
       setIsUpdating(false);
@@ -157,7 +138,7 @@ const PWAUpdatePrompt = () => {
     <div className="fixed inset-0 z-[9999] font-sans">
       {/* Backdrop overlay - Blocks all interactions behind it */}
       <div
-        className="absolute inset-0 bg-black/90 backdrop-blur-md"
+        className="absolute inset-0 bg-black/90 sm:backdrop-blur-md"
         style={{ pointerEvents: 'auto' }}
       />
 

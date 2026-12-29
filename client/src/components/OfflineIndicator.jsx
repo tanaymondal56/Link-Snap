@@ -18,14 +18,19 @@ const OfflineIndicator = ({ children }) => {
   const [showOnlineConfirmation, setShowOnlineConfirmation] = useState(false);
 
   useEffect(() => {
+    let onlineTimer = null;
+
     const handleOnline = () => {
       setIsOffline(false);
       // Show brief "back online" confirmation
       setShowOnlineConfirmation(true);
-      setTimeout(() => setShowOnlineConfirmation(false), 2000);
+      clearTimeout(onlineTimer);
+      onlineTimer = setTimeout(() => setShowOnlineConfirmation(false), 2000);
     };
 
     const handleOffline = () => {
+      clearTimeout(onlineTimer);
+      setShowOnlineConfirmation(false);
       setIsOffline(true);
     };
 
@@ -33,6 +38,7 @@ const OfflineIndicator = ({ children }) => {
     window.addEventListener('offline', handleOffline);
 
     return () => {
+      clearTimeout(onlineTimer);
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
     };
@@ -40,10 +46,10 @@ const OfflineIndicator = ({ children }) => {
 
   return (
     <OfflineContext.Provider value={{ isOffline }}>
-      {/* Subtle Grayscale Overlay when offline */}
+      {/* Subtle Grayscale Overlay when offline (desktop only to avoid mobile full-viewport GPU compositing glitches) */}
       {isOffline && (
-        <div 
-          className="fixed inset-0 z-[9998] pointer-events-none transition-all duration-500"
+        <div
+          className="hidden sm:block fixed inset-0 z-[9998] pointer-events-none transition-all duration-500"
           style={{
             backdropFilter: 'grayscale(70%) brightness(0.9)',
             WebkitBackdropFilter: 'grayscale(70%) brightness(0.9)',
@@ -61,10 +67,10 @@ const OfflineIndicator = ({ children }) => {
           }`}
         >
           <div
-            className={`flex items-center gap-2.5 px-5 py-2.5 rounded-full shadow-2xl backdrop-blur-xl border ${
+            className={`flex items-center gap-2.5 px-5 py-2.5 rounded-full shadow-2xl sm:backdrop-blur-xl border ${
               isOffline
-                ? 'bg-gray-900/90 border-red-500/40 text-white'
-                : 'bg-gray-900/90 border-green-500/40 text-white'
+                ? 'bg-gray-900/95 border-red-500/40 text-white'
+                : 'bg-gray-900/95 border-green-500/40 text-white'
             }`}
           >
             {isOffline ? (

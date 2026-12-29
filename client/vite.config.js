@@ -111,6 +111,21 @@ export default defineConfig(async ({ mode }) => {
           maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
           // Include index.html - required for navigateFallback to work
           globPatterns: ['**/*.{js,css,ico,png,svg,webp,html}'],
+          // Exclude heavy/admin/SEO-only assets from initial SW precache so install & iOS updates stay fast;
+          // lazy JS chunks are still runtime-cached on demand by the /assets/* CacheFirst rule below.
+          globIgnores: [
+            '**/50x.html',
+            '**/og-image.*',
+            '**/vite.svg',
+            '**/offline.html',
+            '**/offline.js',
+            '**/assets/Admin*-*.js',
+            '**/assets/admin-components-*.js',
+            '**/assets/DeviceManagement-*.js',
+            '**/assets/ChangelogManager-*.js',
+            '**/assets/chart-vendor-*.js',
+            '**/assets/EasterEgg*-*.js',
+          ],
           // Don't cache API calls
           navigateFallback: 'index.html',
           navigateFallbackDenylist: [
@@ -166,15 +181,17 @@ export default defineConfig(async ({ mode }) => {
               },
             },
             {
-              urlPattern: ({ request }) => request.destination === 'image',
+              // Same-origin images only with status 200 (avoids Chromium ~7MB opaque-response quota padding)
+              urlPattern: ({ sameOrigin, request }) =>
+                sameOrigin && request.destination === 'image',
               handler: 'CacheFirst',
               options: {
                 cacheName: 'images-cache',
                 cacheableResponse: {
-                  statuses: [0, 200],
+                  statuses: [200],
                 },
                 expiration: {
-                  maxEntries: 100,
+                  maxEntries: 60,
                   maxAgeSeconds: 30 * 24 * 60 * 60,
                 },
               },
@@ -203,13 +220,10 @@ export default defineConfig(async ({ mode }) => {
           'apple-touch-icon.png',
           'apple-touch-icon-180x180.png',
           'robots.txt',
-          'offline.html',
-          '50x.html',
           'pwa-64x64.png',
           'pwa-192x192.png',
           'pwa-512x512.png',
           'maskable-icon-512x512.png',
-          'og-image.png',
         ],
         manifest: {
           id: '/',
@@ -218,7 +232,7 @@ export default defineConfig(async ({ mode }) => {
           description: 'Advanced URL Shortener with Analytics',
           lang: 'en',
           dir: 'ltr',
-          theme_color: '#8b5cf6',
+          theme_color: '#030712',
           background_color: '#030712', // gray-950 to match app
           display: 'standalone',
           display_override: ['window-controls-overlay', 'standalone'],

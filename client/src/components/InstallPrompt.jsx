@@ -1,5 +1,15 @@
 import { useState, useEffect } from 'react';
 import { Download, X, Smartphone } from 'lucide-react';
+import { isStandalonePWA } from '../pwa';
+
+const detectIOS = () => {
+  if (typeof navigator === 'undefined') return false;
+  return (
+    (/iPad|iPhone|iPod/.test(navigator.userAgent) ||
+      (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)) &&
+    !window.MSStream
+  );
+};
 
 /**
  * Add to Home Screen Prompt Component
@@ -8,15 +18,13 @@ import { Download, X, Smartphone } from 'lucide-react';
 const InstallPrompt = () => {
   const [deferredPrompt, setDeferredPrompt] = useState(null);
   const [showPrompt, setShowPrompt] = useState(false);
-  
-  // Check if iOS (doesn't support beforeinstallprompt) - computed once
-  const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) && !window.MSStream;
+
+  // Check if iOS/iPadOS (doesn't support beforeinstallprompt) - computed once
+  const [isIOS] = useState(() => detectIOS());
 
   useEffect(() => {
-
-    // Check if already installed
-    const isStandalone = window.matchMedia('(display-mode: standalone)').matches;
-    if (isStandalone) return;
+    // Check if already installed (covers iOS navigator.standalone, Android, and desktop WCO)
+    if (isStandalonePWA()) return;
 
     // Check if user dismissed before
     const dismissed = localStorage.getItem('pwa-install-dismissed');
@@ -27,23 +35,38 @@ const InstallPrompt = () => {
       if (now - dismissedTime < 7 * 24 * 60 * 60 * 1000) return;
     }
 
+    let promptTimer = null;
+    let iosTimer = null;
+
     // Listen for beforeinstallprompt event
     const handleBeforeInstall = (e) => {
       e.preventDefault();
       setDeferredPrompt(e);
       // Wait a bit before showing to not interrupt user
-      setTimeout(() => setShowPrompt(true), 3000);
+      clearTimeout(promptTimer);
+      promptTimer = setTimeout(() => setShowPrompt(true), 3000);
+    };
+
+    const handleAppInstalled = () => {
+      clearTimeout(promptTimer);
+      clearTimeout(iosTimer);
+      setDeferredPrompt(null);
+      setShowPrompt(false);
     };
 
     window.addEventListener('beforeinstallprompt', handleBeforeInstall);
+    window.addEventListener('appinstalled', handleAppInstalled);
 
     // Show iOS prompt after delay
-    if (isIOS && !isStandalone) {
-      setTimeout(() => setShowPrompt(true), 5000);
+    if (isIOS) {
+      iosTimer = setTimeout(() => setShowPrompt(true), 5000);
     }
 
     return () => {
+      clearTimeout(promptTimer);
+      clearTimeout(iosTimer);
       window.removeEventListener('beforeinstallprompt', handleBeforeInstall);
+      window.removeEventListener('appinstalled', handleAppInstalled);
     };
   }, [isIOS]);
 

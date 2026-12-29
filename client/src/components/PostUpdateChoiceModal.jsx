@@ -22,8 +22,8 @@ const PostUpdateChoiceModal = () => {
   const navigate = useNavigate();
 
   const handleOpenApp = () => {
-    // User chose to continue to app - mark changelog as seen
-    markChangelogAsSeen();
+    // User chose to continue to app - mark changelog as seen with live version
+    markChangelogAsSeen(appVersion);
     setShow(false);
   };
 

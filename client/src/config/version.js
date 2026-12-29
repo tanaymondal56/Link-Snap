@@ -74,6 +74,9 @@ const setCachedVersion = (version) => {
     }
 };
 
+// Single-flight promise to prevent duplicate concurrent /api/changelog/version requests on startup
+let inflightVersionPromise = null;
+
 /**
  * Fetch the latest version from the API with timeout
  * @returns {Promise<string|null>} Version string or null if fetch fails
@@ -84,45 +87,55 @@ const fetchVersionFromAPI = async () => {
         return null;
     }
 
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
-
-    try {
-        const response = await fetch(getVersionApiUrl(), {
-            method: 'GET',
-            credentials: 'include',
-            headers: {
-                'Accept': 'application/json'
-            },
-            signal: controller.signal
-        });
-
-        clearTimeout(timeoutId);
-
-        if (!response.ok) {
-            console.warn('Version API returned status:', response.status);
-            return null;
-        }
-
-        const data = await response.json();
-
-        // Validate response
-        if (!data.version || typeof data.version !== 'string') {
-            console.warn('Version API returned invalid data:', data);
-            return null;
-        }
-
-        return data.version;
-    } catch (error) {
-        clearTimeout(timeoutId);
-
-        if (error.name === 'AbortError') {
-            console.warn('Version API request timed out');
-        } else {
-            console.warn('Version API fetch error:', error.message);
-        }
-        return null;
+    if (inflightVersionPromise) {
+        return inflightVersionPromise;
     }
+
+    inflightVersionPromise = (async () => {
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+
+        try {
+            const response = await fetch(getVersionApiUrl(), {
+                method: 'GET',
+                credentials: 'include',
+                headers: {
+                    'Accept': 'application/json'
+                },
+                signal: controller.signal
+            });
+
+            clearTimeout(timeoutId);
+
+            if (!response.ok) {
+                console.warn('Version API returned status:', response.status);
+                return null;
+            }
+
+            const data = await response.json();
+
+            // Validate response
+            if (!data.version || typeof data.version !== 'string') {
+                console.warn('Version API returned invalid data:', data);
+                return null;
+            }
+
+            return data.version;
+        } catch (error) {
+            clearTimeout(timeoutId);
+
+            if (error.name === 'AbortError') {
+                console.warn('Version API request timed out');
+            } else {
+                console.warn('Version API fetch error:', error.message);
+            }
+            return null;
+        } finally {
+            inflightVersionPromise = null;
+        }
+    })();
+
+    return inflightVersionPromise;
 };
 
 /**
@@ -164,6 +177,14 @@ export const getAppVersionAsync = async () => {
 
     if (freshVersion) {
         setCachedVersion(freshVersion);
+        // Seed app_version on first visit so new installs don't get a false update prompt
+        try {
+            if (typeof localStorage !== 'undefined' && !localStorage.getItem('app_version')) {
+                localStorage.setItem('app_version', freshVersion);
+            }
+        } catch {
+            // Ignore storage errors
+        }
         return freshVersion;
     }
 
