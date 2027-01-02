@@ -56,6 +56,14 @@ import { useQrWorker } from '../hooks/useQrWorker';
 import { exportQrCode } from '../utils/qrExport';
 import { DashboardSkeleton } from '../components/ui/Skeletons';
 import { useVirtualizer } from '@tanstack/react-virtual';
+import {
+  userQueryKey,
+  getCachedQuery,
+  getInflightQuery,
+  setCachedQuery,
+  registerSoftRefreshHandler,
+} from '../utils/queryCache';
+import { prefetchLinkAnalytics } from '../utils/prefetch';
 
 const VIRTUAL_SCROLL_THRESHOLD = 30; // Only virtualize when list exceeds this count
 
@@ -76,9 +84,13 @@ const useVirtualLinkList = (count, scrollRef, enabled) => {
 
 const UserDashboard = () => {
   const { user, isAuthChecking, setUser } = useAuth();
+  const userId = user?._id || user?.id;
+  const initialPage1Cache = getCachedQuery(userQueryKey(userId, 'links:p1:l10'), { persist: true })?.data;
   const confirm = useConfirm();
-  const [links, setLinks] = useState([]);
-  const [isLoading, setIsLoading] = useState(true);
+  const [links, setLinks] = useState(() =>
+    Array.isArray(initialPage1Cache?.urls) ? initialPage1Cache.urls : []
+  );
+  const [isLoading, setIsLoading] = useState(() => !Array.isArray(initialPage1Cache?.urls));
   const [error, setError] = useState(null);
   const [searchTerm, setSearchTerm] = useState('');
   const [copiedId, setCopiedId] = useState(null);
@@ -86,12 +98,14 @@ const UserDashboard = () => {
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
   const [editingLink, setEditingLink] = useState(null);
   const [createdLink, setCreatedLink] = useState(null);
-  const [ownerBanned, setOwnerBanned] = useState(false);
+  const [ownerBanned, setOwnerBanned] = useState(() => Boolean(initialPage1Cache?.ownerBanned));
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [page, setPage] = useState(1);
-  const [totalPages, setTotalPages] = useState(1);
+  const [totalPages, setTotalPages] = useState(() => initialPage1Cache?.pages || 1);
   const [showAll, setShowAll] = useState(false);
-  const [totalLinks, setTotalLinks] = useState(0);
+  const [totalLinks, setTotalLinks] = useState(
+    () => initialPage1Cache?.total || initialPage1Cache?.urls?.length || 0
+  );
   const [expandedLinkId, setExpandedLinkId] = useState(null);
 
   // Scroll Lock for QR Modal
@@ -137,7 +151,29 @@ const UserDashboard = () => {
     };
   }, []);
 
-  const fetchLinks = async (pageNum = 1, loadAll = false) => {
+  const fetchLinks = async (pageNum = 1, loadAll = false, { force = false } = {}) => {
+    const limit = loadAll ? 1000 : 10; // Load up to 1000 when showing all
+    const cacheKey = userQueryKey(userId, `links:p${pageNum}:l${limit}`);
+    const persistKey = pageNum === 1 && !loadAll;
+
+    // SWR hydration: show cached page immediately with 0ms skeleton flash
+    let hasCachedForKey = false;
+    if (!force && cacheKey) {
+      const cached = getCachedQuery(cacheKey, { persist: persistKey });
+      if (cached?.data && Array.isArray(cached.data.urls)) {
+        hasCachedForKey = true;
+        setLinks(cached.data.urls);
+        setTotalPages(cached.data.pages || 1);
+        setTotalLinks(cached.data.total || cached.data.urls.length);
+        setOwnerBanned(Boolean(cached.data.ownerBanned));
+        setIsLoading(false);
+        if (!cached.stale && Date.now() - cached.updatedAt < 15_000) {
+          setIsRefreshing(false);
+          return true;
+        }
+      }
+    }
+
     if (abortControllerRef.current) {
       abortControllerRef.current.abort();
     }
@@ -145,20 +181,28 @@ const UserDashboard = () => {
 
     // Only set loading to true if we don't have links yet, to avoid flickering
     // if we're just paginating or refreshing
-    if (links.length === 0 && !isRefreshing) {
+    if (links.length === 0 && !hasCachedForKey && !isRefreshing) {
       setIsLoading(true);
     }
 
     try {
       setError(null);
-      const limit = loadAll ? 1000 : 10; // Load up to 1000 when showing all
-      const { data } = await api.get(`/url/my-links?page=${pageNum}&limit=${limit}`, {
-        signal: abortControllerRef.current.signal
-      });
+      const inflight = !force ? getInflightQuery(cacheKey) : null;
+      const data = inflight
+        ? await inflight
+        : (
+            await api.get(`/url/my-links?page=${pageNum}&limit=${limit}`, {
+              signal: abortControllerRef.current.signal,
+            })
+          ).data;
+      if (abortControllerRef.current.signal.aborted) return false;
       setLinks(data.urls);
       setTotalPages(data.pages);
       setTotalLinks(data.total || data.urls.length);
       setOwnerBanned(data.ownerBanned || false);
+      if (cacheKey) {
+        setCachedQuery(cacheKey, data, { persist: persistKey });
+      }
       // Cache the links for offline use (only cache first page for now or strategy needs update)
       if (pageNum === 1 && !loadAll) cacheLinks(data.urls);
       
@@ -174,6 +218,11 @@ const UserDashboard = () => {
 
       // If offline, try to load from cache
       if (!navigator.onLine) {
+        if (hasCachedForKey) {
+          setIsLoading(false);
+          setIsRefreshing(false);
+          return false;
+        }
         const cached = getCachedLinks();
         if (cached && cached.links.length > 0) {
           setLinks(cached.links);
@@ -195,6 +244,12 @@ const UserDashboard = () => {
     }
   };
 
+  // Register smooth in-place pull-to-refresh handler
+  useEffect(() => {
+    return registerSoftRefreshHandler(() => fetchLinks(showAll ? 1 : page, showAll, { force: true }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- re-register when current page/mode changes
+  }, [page, showAll, userId]);
+
   useEffect(() => {
     // Wait for auth check to complete (ensure token is ready)
     // IMPORTANT: If isAuthChecking is true, we simply wait.
@@ -207,7 +262,7 @@ const UserDashboard = () => {
 
   const handleRefresh = async () => {
     setIsRefreshing(true);
-    const ok = await fetchLinks(showAll ? 1 : page, showAll);
+    const ok = await fetchLinks(showAll ? 1 : page, showAll, { force: true });
     if (ok) {
       showToast.success('Links refreshed', 'Updated');
     }
@@ -302,26 +357,48 @@ const UserDashboard = () => {
     });
     if (!confirmed) return;
 
+    // Optimistic UI removal with per-item snapshot (safe under concurrent deletes)
+    const deletedIndex = links.findIndex((link) => link._id === id);
+    const deletedItem = deletedIndex >= 0 ? links[deletedIndex] : null;
+    const hadPositiveUsage = Boolean(user && user.linkUsage?.count > 0);
+
+    setLinks((prev) => prev.filter((link) => link._id !== id));
+    setTotalLinks((prev) => Math.max(0, prev - 1));
+
+    if (hadPositiveUsage) {
+      setUser((prev) =>
+        prev
+          ? {
+              ...prev,
+              linkUsage: {
+                ...prev.linkUsage,
+                count: Math.max(0, (prev.linkUsage?.count || 0) - 1),
+              },
+            }
+          : prev
+      );
+    }
+
     try {
       await api.delete(`/url/${id}`);
-      setLinks((prev) => prev.filter((link) => link._id !== id));
-      setTotalLinks((prev) => Math.max(0, prev - 1));
 
-      // Sync usage stats with AuthContext (only decrement active count)
-      if (user && user.linkUsage?.count > 0) {
-        setUser((prev) => ({
-          ...prev,
-          linkUsage: {
-            ...prev.linkUsage,
-            count: prev.linkUsage.count - 1,
-          },
-        }));
-      }
-
-      // Update offline cache
+      // Sync offline & SWR page-1 caches
       const cached = getCachedLinks();
       if (cached && Array.isArray(cached.links)) {
         cacheLinks(cached.links.filter((l) => l._id !== id));
+      }
+      const p1Key = userQueryKey(userId, 'links:p1:l10');
+      const p1Cached = getCachedQuery(p1Key, { persist: true })?.data;
+      if (p1Cached && Array.isArray(p1Cached.urls)) {
+        setCachedQuery(
+          p1Key,
+          {
+            ...p1Cached,
+            urls: p1Cached.urls.filter((l) => l._id !== id),
+            total: Math.max(0, (p1Cached.total || p1Cached.urls.length) - 1),
+          },
+          { persist: true }
+        );
       }
 
       if (typeof window !== 'undefined') {
@@ -330,6 +407,30 @@ const UserDashboard = () => {
 
       showToast.success('Link has been removed', 'Deleted');
     } catch (error) {
+      // Roll back ONLY the failed item without clobbering concurrent mutations
+      if (deletedItem) {
+        setLinks((prev) => {
+          if (prev.some((l) => l._id === id)) return prev;
+          const next = [...prev];
+          const insertAt = Math.min(deletedIndex, next.length);
+          next.splice(insertAt, 0, deletedItem);
+          return next;
+        });
+      }
+      setTotalLinks((prev) => prev + 1);
+      if (hadPositiveUsage) {
+        setUser((prev) =>
+          prev
+            ? {
+                ...prev,
+                linkUsage: {
+                  ...prev.linkUsage,
+                  count: (prev.linkUsage?.count || 0) + 1,
+                },
+              }
+            : prev
+        );
+      }
       console.error(error);
       handleApiError(error, 'Failed to delete link');
     }
@@ -1050,6 +1151,9 @@ const UserDashboard = () => {
                           </button>
                           <Link
                             to={`/dashboard/analytics/${link.shortId}`}
+                            viewTransition
+                            onMouseEnter={() => prefetchLinkAnalytics(link.shortId, userId)}
+                            onFocus={() => prefetchLinkAnalytics(link.shortId, userId)}
                             className="flex items-center gap-1 sm:gap-2 px-2 sm:px-3 py-1.5 sm:py-2 text-gray-400 hover:text-blue-400 hover:bg-blue-500/10 rounded-lg transition-colors text-xs sm:text-sm"
                             title="View analytics"
                           >
@@ -1755,6 +1859,9 @@ const UserDashboard = () => {
                         </button>
                         <Link
                           to={`/dashboard/analytics/${link.shortId}`}
+                          viewTransition
+                          onMouseEnter={() => prefetchLinkAnalytics(link.shortId, userId)}
+                          onFocus={() => prefetchLinkAnalytics(link.shortId, userId)}
                           className="flex items-center gap-1 sm:gap-2 px-2 sm:px-3 py-1.5 sm:py-2 text-gray-400 hover:text-blue-400 hover:bg-blue-500/10 rounded-lg transition-colors text-xs sm:text-sm"
                           title="View analytics"
                         >

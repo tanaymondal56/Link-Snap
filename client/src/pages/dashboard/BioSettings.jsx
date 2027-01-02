@@ -90,12 +90,21 @@ const SOCIAL_FIELDS = [
 
 import { getEffectiveTier } from '../../utils/subscriptionUtils';
 import { BioSettingsSkeleton } from '../../components/ui/Skeletons';
+import {
+  userQueryKey,
+  getCachedQuery,
+  setCachedQuery,
+  registerSoftRefreshHandler,
+} from '../../utils/queryCache';
 
 export default function BioSettings() {
   const { user, refreshUser } = useAuth();
+  const userId = user?._id || user?.id;
+  const bioCacheKey = userQueryKey(userId, 'bio:me');
+  const initialCached = getCachedQuery(bioCacheKey, { persist: true })?.data;
   const { share } = useShare();
   const [checkingStatus, setCheckingStatus] = useState(false);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => !initialCached?.bioPage);
   const [fetchError, setFetchError] = useState(false);
   const [saving, setSaving] = useState(false);
   const [toggling, setToggling] = useState(false);
@@ -105,13 +114,29 @@ export default function BioSettings() {
   const fetchAbortRef = useRef(null);
 
   // Form state
-  const [isEnabled, setIsEnabled] = useState(true);
-  const [displayName, setDisplayName] = useState('');
-  const [bio, setBio] = useState('');
-  const [theme, setTheme] = useState('default');
-  const [socials, setSocials] = useState({});
-  const [pinnedLinks, setPinnedLinks] = useState([]);
-  const [allLinks, setAllLinks] = useState([]);
+  const [isEnabled, setIsEnabled] = useState(() => initialCached?.bioPage?.isEnabled ?? true);
+  const [displayName, setDisplayName] = useState(() => initialCached?.bioPage?.displayName || '');
+  const [bio, setBio] = useState(() => initialCached?.bioPage?.bio || '');
+  const [theme, setTheme] = useState(() => initialCached?.bioPage?.theme || 'default');
+  const [socials, setSocials] = useState(() => initialCached?.bioPage?.socials || {});
+  const [pinnedLinks, setPinnedLinks] = useState(
+    () => initialCached?.bioPage?.pinnedLinks?.map((l) => l._id) || []
+  );
+  const [allLinks, setAllLinks] = useState(() => initialCached?.allLinks || []);
+
+  // Seed initialDataRef once from cached bio state outside render
+  useEffect(() => {
+    if (!initialDataRef.current && initialCached?.bioPage) {
+      initialDataRef.current = {
+        isEnabled: initialCached.bioPage.isEnabled ?? true,
+        displayName: initialCached.bioPage.displayName || '',
+        bio: initialCached.bioPage.bio || '',
+        theme: initialCached.bioPage.theme || 'default',
+        socials: initialCached.bioPage.socials || {},
+        pinnedLinks: initialCached.bioPage.pinnedLinks?.map((l) => l._id) || [],
+      };
+    }
+  }, [initialCached]);
 
   // Tier check - Use effective API-safe tier logic
   const effectiveTier = getEffectiveTier(user);
@@ -146,10 +171,16 @@ export default function BioSettings() {
     setHasChanges(current !== initial);
   }, [isEnabled, displayName, bio, theme, socials, pinnedLinks, loading]);
 
-  const fetchSettings = useCallback(async () => {
+  const fetchSettings = useCallback(async (force = false) => {
     // If user is Free tier, don't call API (it will 403)
-    // Just set loading to false so the blurred preview shows
     if (isLocked) {
+      setLoading(false);
+      return;
+    }
+
+    const cacheKey = userQueryKey(userId, 'bio:me');
+    const cached = !force ? getCachedQuery(cacheKey, { persist: true }) : null;
+    if (cached?.data?.bioPage && !cached.stale && Date.now() - cached.updatedAt < 20_000) {
       setLoading(false);
       return;
     }
@@ -159,9 +190,14 @@ export default function BioSettings() {
     fetchAbortRef.current = controller;
 
     try {
-      setLoading(true);
+      if (!initialDataRef.current) {
+        setLoading(true);
+      }
       setFetchError(false);
       const { data } = await api.get('/bio/me', { signal: controller.signal });
+      if (cacheKey) {
+        setCachedQuery(cacheKey, data, { persist: true });
+      }
 
       const initialEnabled = data.bioPage?.isEnabled ?? true;
       const initialDisplayName = data.bioPage?.displayName || '';
@@ -192,6 +228,9 @@ export default function BioSettings() {
       if (err.name === 'CanceledError' || err.code === 'ERR_CANCELED' || controller.signal.aborted) {
         return;
       }
+      if (!navigator.onLine && initialDataRef.current) {
+        return;
+      }
       setFetchError(true);
       showToast.error('Failed to load settings');
     } finally {
@@ -199,7 +238,7 @@ export default function BioSettings() {
         setLoading(false);
       }
     }
-  }, [isLocked]);
+  }, [isLocked, userId]);
 
   useEffect(() => {
     fetchSettings();
@@ -207,6 +246,12 @@ export default function BioSettings() {
       fetchAbortRef.current?.abort();
     };
   }, [fetchSettings]);
+
+  // Register smooth in-place pull-to-refresh handler
+  useEffect(() => {
+    if (isLocked) return undefined;
+    return registerSoftRefreshHandler(() => fetchSettings(true));
+  }, [isLocked, fetchSettings]);
 
   const handleSave = async () => {
     try {
@@ -236,6 +281,25 @@ export default function BioSettings() {
         pinnedLinks,
       };
       setHasChanges(false);
+      const cacheKey = userQueryKey(userId, 'bio:me');
+      if (cacheKey) {
+        const pinnedObjects = allLinks.filter((l) => pinnedLinks.includes(l._id));
+        setCachedQuery(
+          cacheKey,
+          {
+            bioPage: {
+              isEnabled,
+              displayName,
+              bio,
+              theme,
+              socials: filteredSocials,
+              pinnedLinks: pinnedObjects,
+            },
+            allLinks,
+          },
+          { persist: true }
+        );
+      }
     } catch (error) {
       showToast.error(error.response?.data?.message || 'Failed to save');
     } finally {
@@ -244,16 +308,37 @@ export default function BioSettings() {
   };
 
   const handleToggleVisibility = async () => {
+    const prevEnabled = isEnabled;
+    const optimisticEnabled = !prevEnabled;
+    // Optimistic 0ms toggle with rollback on failure
+    setIsEnabled(optimisticEnabled);
+    if (initialDataRef.current) {
+      initialDataRef.current.isEnabled = optimisticEnabled;
+    }
+
     try {
       setToggling(true);
       const { data } = await api.patch('/bio/me/toggle');
       setIsEnabled(data.isEnabled);
-      // Sync initialDataRef to prevent false "unsaved changes"
       if (initialDataRef.current) {
         initialDataRef.current.isEnabled = data.isEnabled;
       }
+      const cacheKey = userQueryKey(userId, 'bio:me');
+      const cached = getCachedQuery(cacheKey, { persist: true })?.data;
+      if (cached?.bioPage) {
+        setCachedQuery(
+          cacheKey,
+          { ...cached, bioPage: { ...cached.bioPage, isEnabled: data.isEnabled } },
+          { persist: true }
+        );
+      }
       showToast.success(data.message);
     } catch {
+      // Roll back optimistic state
+      setIsEnabled(prevEnabled);
+      if (initialDataRef.current) {
+        initialDataRef.current.isEnabled = prevEnabled;
+      }
       showToast.error('Failed to toggle visibility');
     } finally {
       setToggling(false);
@@ -309,7 +394,7 @@ export default function BioSettings() {
         <div className="text-red-400 text-4xl">⚠️</div>
         <p className="text-white font-medium">Failed to load bio settings</p>
         <button
-          onClick={fetchSettings}
+          onClick={() => fetchSettings(true)}
           className="flex items-center gap-2 px-4 py-2 rounded-xl bg-indigo-500 text-white hover:bg-indigo-600 transition"
         >
           <RefreshCw className="w-4 h-4" />

@@ -19,6 +19,8 @@ import { useState, useRef, useEffect, lazy, Suspense } from 'react';
 import LazyPullToRefresh from '../components/LazyPullToRefresh';
 import OfflineIndicator from '../components/OfflineIndicator';
 import { applyTierTheme } from '../utils/tierTheme';
+import { checkForPWAUpdate, hasPendingPWAUpdate, updateAppServiceWorker } from '../pwa';
+import { triggerSoftRefresh } from '../utils/queryCache';
 const NotificationDropdown = lazy(() => import('../components/admin-console/NotificationDropdown'));
 
 const AdminConsoleLayout = () => {
@@ -234,7 +236,22 @@ const AdminConsoleLayout = () => {
         )}
 
         {/* Page Content */}
-        <LazyPullToRefresh onRefresh={() => window.location.reload()}>
+        <LazyPullToRefresh
+          onRefresh={async () => {
+            const [handled] = await Promise.all([
+              triggerSoftRefresh(),
+              checkForPWAUpdate(true).catch(() => {}),
+            ]);
+            return handled;
+          }}
+          onHardRefresh={() => {
+            if (hasPendingPWAUpdate()) {
+              void updateAppServiceWorker(true);
+              return;
+            }
+            window.location.reload();
+          }}
+        >
           <div className="animate-fade-in">
             <Outlet />
           </div>

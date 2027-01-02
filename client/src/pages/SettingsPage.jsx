@@ -55,9 +55,18 @@ import { getEffectiveTier } from '../utils/subscriptionUtils';
 import { SettingsSkeleton } from '../components/ui/Skeletons';
 import AppDialog from '../components/ui/AppDialog';
 import { isBetaOrStagingHost } from '../pwa';
+import {
+  userQueryKey,
+  getCachedQuery,
+  setCachedQuery,
+  registerSoftRefreshHandler,
+} from '../utils/queryCache';
 
 const SettingsPage = () => {
-  const { setUser } = useAuth();
+  const { user, setUser } = useAuth();
+  const userId = user?._id || user?.id;
+  const cachedProfile = getCachedQuery(userQueryKey(userId, 'profile'), { persist: false })?.data;
+  const cachedSessions = getCachedQuery(userQueryKey(userId, 'sessions'), { persist: false })?.data;
   const location = useLocation();
   const isBetaEnv = isBetaOrStagingHost();
   const getInitialTab = () => {
@@ -80,8 +89,8 @@ const SettingsPage = () => {
       setActiveTab('app');
     }
   }, [location.search, isBetaEnv]);
-  const [profile, setProfile] = useState(null);
-  const [isLoading, setIsLoading] = useState(true);
+  const [profile, setProfile] = useState(() => cachedProfile || null);
+  const [isLoading, setIsLoading] = useState(() => !cachedProfile);
   const [isSaving, setIsSaving] = useState(false);
   const [copiedSnapId, setCopiedSnapId] = useState(false);
 
@@ -134,7 +143,7 @@ const SettingsPage = () => {
   };
 
   // Session state
-  const [sessions, setSessions] = useState([]);
+  const [sessions, setSessions] = useState(() => (Array.isArray(cachedSessions) ? cachedSessions : []));
   const [sessionsLoading, setSessionsLoading] = useState(false);
   const [terminatingSession, setTerminatingSession] = useState(null);
   const [terminatingAll, setTerminatingAll] = useState(false);
@@ -152,15 +161,15 @@ const SettingsPage = () => {
   const [togglingTrust, setTogglingTrust] = useState(null);
 
   // Profile form state
-  const [profileForm, setProfileForm] = useState({
-    username: '',
-    firstName: '',
-    lastName: '',
-    phone: '',
-    company: '',
-    website: '',
-    bio: '',
-  });
+  const [profileForm, setProfileForm] = useState(() => ({
+    username: cachedProfile?.username || '',
+    firstName: cachedProfile?.firstName || '',
+    lastName: cachedProfile?.lastName || '',
+    phone: cachedProfile?.phone || '',
+    company: cachedProfile?.company || '',
+    website: cachedProfile?.website || '',
+    bio: cachedProfile?.bio || '',
+  }));
 
   // Password form state
   const [passwordForm, setPasswordForm] = useState({
@@ -179,12 +188,22 @@ const SettingsPage = () => {
   const sessionsAbortRef = useRef(null);
 
   // Define fetchProfile BEFORE the useEffect that depends on it (const is not hoisted)
-  const fetchProfile = useCallback(async () => {
+  const fetchProfile = useCallback(async ({ force = false } = {}) => {
+    const cacheKey = userQueryKey(userId, 'profile');
+    const cached = !force ? getCachedQuery(cacheKey, { persist: false }) : null;
+    if (cached?.data && !cached.stale && Date.now() - cached.updatedAt < 20_000) {
+      setIsLoading(false);
+      return;
+    }
+
     profileAbortRef.current?.abort();
     const controller = new AbortController();
     profileAbortRef.current = controller;
     try {
       const { data } = await api.get('/auth/me', { signal: controller.signal });
+      if (cacheKey) {
+        setCachedQuery(cacheKey, data, { persist: false });
+      }
       setProfile(data);
       setUsernameChangedAt(data.usernameChangedAt);
       setProfileForm({
@@ -210,16 +229,30 @@ const SettingsPage = () => {
         setIsLoading(false);
       }
     }
-  }, [setUser]);
+  }, [setUser, userId]);
 
-  const fetchSessions = useCallback(async () => {
+  const fetchSessions = useCallback(async ({ force = false } = {}) => {
+    const cacheKey = userQueryKey(userId, 'sessions');
+    const cached = !force ? getCachedQuery(cacheKey, { persist: false }) : null;
+    if (cached?.data && Array.isArray(cached.data)) {
+      setSessions(cached.data);
+      if (!cached.stale && Date.now() - cached.updatedAt < 15_000) {
+        setSessionsLoading(false);
+        return;
+      }
+    }
+
     sessionsAbortRef.current?.abort();
     const controller = new AbortController();
     sessionsAbortRef.current = controller;
     setSessionsLoading(true);
     try {
       const { data } = await api.get('/sessions', { signal: controller.signal });
-      setSessions(data.sessions || []);
+      const list = data.sessions || [];
+      setSessions(list);
+      if (cacheKey) {
+        setCachedQuery(cacheKey, list, { persist: false });
+      }
     } catch (error) {
       if (error.name === 'CanceledError' || error.code === 'ERR_CANCELED' || controller.signal.aborted) {
         return;
@@ -231,7 +264,18 @@ const SettingsPage = () => {
         setSessionsLoading(false);
       }
     }
-  }, []);
+  }, [userId]);
+
+  // Register smooth in-place pull-to-refresh handler
+  useEffect(() => {
+    return registerSoftRefreshHandler(async () => {
+      if (activeTab === 'sessions') {
+        await fetchSessions({ force: true });
+      } else {
+        await fetchProfile({ force: true });
+      }
+    });
+  }, [activeTab, fetchProfile, fetchSessions]);
 
   useEffect(() => {
     fetchProfile();
@@ -337,6 +381,8 @@ const SettingsPage = () => {
       }
       const { data } = await api.put('/auth/me', profileForm);
       setProfile(data);
+      const profileKey = userQueryKey(userId, 'profile');
+      if (profileKey) setCachedQuery(profileKey, data, { persist: false });
       showToast.success('Your profile has been updated!', 'Profile Saved');
     } catch (error) {
       console.error('Failed to save profile:', error);
@@ -413,12 +459,24 @@ const SettingsPage = () => {
     setConfirmModal({ isOpen: false, sessionId: null, sessionName: '', action: null });
 
     if (action === 'single' && sessionId) {
+      const removedSession = sessions.find((s) => s.id === sessionId);
       setTerminatingSession(sessionId);
+      setSessions((prev) => prev.filter((s) => s.id !== sessionId));
       try {
         await api.delete(`/sessions/${sessionId}`);
-        setSessions(sessions.filter((s) => s.id !== sessionId));
+        setSessions((prev) => {
+          const sessKey = userQueryKey(userId, 'sessions');
+          if (sessKey) setCachedQuery(sessKey, prev, { persist: false });
+          return prev;
+        });
         showToast.success('Session terminated successfully');
       } catch (error) {
+        // Restore ONLY the failed session so concurrent mutations to other sessions stay intact
+        if (removedSession) {
+          setSessions((prev) =>
+            prev.some((s) => s.id === sessionId) ? prev : [...prev, removedSession]
+          );
+        }
         handleApiError(error, 'Failed to terminate session');
       } finally {
         setTerminatingSession(null);
@@ -427,7 +485,7 @@ const SettingsPage = () => {
       setTerminatingAll(true);
       try {
         const { data } = await api.delete('/sessions/others');
-        await fetchSessions();
+        await fetchSessions({ force: true });
         showToast.success(`${data.terminatedCount} session(s) terminated`);
       } catch (error) {
         handleApiError(error, 'Failed to terminate sessions');
@@ -437,35 +495,60 @@ const SettingsPage = () => {
     }
   };
 
-  // Update session custom name
+  // Update session custom name (optimistic 0ms update with per-session rollback)
   const updateSessionName = async (sessionId) => {
+    const prevCustomName = sessions.find((s) => s.id === sessionId)?.customName;
+    const optimisticName = editingName.trim();
     setSavingName(true);
+    setSessions((prev) =>
+      prev.map((s) => (s.id === sessionId ? { ...s, customName: optimisticName } : s))
+    );
+    setEditingSession(null);
+    setEditingName('');
     try {
-      const { data } = await api.patch(`/sessions/${sessionId}/name`, { name: editingName });
-      setSessions(
-        sessions.map((s) => (s.id === sessionId ? { ...s, customName: data.customName } : s))
-      );
-      setEditingSession(null);
-      setEditingName('');
+      const { data } = await api.patch(`/sessions/${sessionId}/name`, { name: optimisticName });
+      setSessions((prev) => {
+        const next = prev.map((s) =>
+          s.id === sessionId ? { ...s, customName: data.customName } : s
+        );
+        const sessKey = userQueryKey(userId, 'sessions');
+        if (sessKey) setCachedQuery(sessKey, next, { persist: false });
+        return next;
+      });
       showToast.success('Session name updated');
     } catch (error) {
+      setSessions((prev) =>
+        prev.map((s) => (s.id === sessionId ? { ...s, customName: prevCustomName } : s))
+      );
       handleApiError(error, 'Failed to update session name');
     } finally {
       setSavingName(false);
     }
   };
 
-  // Toggle session trust status
+  // Toggle session trust status (optimistic 0ms toggle with per-session rollback)
   const toggleTrustSession = async (session) => {
+    const prevTrusted = session.isTrusted;
+    const newTrusted = !prevTrusted;
     setTogglingTrust(session.id);
+    setSessions((prev) =>
+      prev.map((s) => (s.id === session.id ? { ...s, isTrusted: newTrusted } : s))
+    );
     try {
-      const newTrusted = !session.isTrusted;
       const { data } = await api.patch(`/sessions/${session.id}/trust`, { trusted: newTrusted });
-      setSessions(
-        sessions.map((s) => (s.id === session.id ? { ...s, isTrusted: data.isTrusted } : s))
-      );
+      setSessions((prev) => {
+        const next = prev.map((s) =>
+          s.id === session.id ? { ...s, isTrusted: data.isTrusted } : s
+        );
+        const sessKey = userQueryKey(userId, 'sessions');
+        if (sessKey) setCachedQuery(sessKey, next, { persist: false });
+        return next;
+      });
       showToast.success(data.isTrusted ? 'Device marked as trusted' : 'Device trust removed');
     } catch (error) {
+      setSessions((prev) =>
+        prev.map((s) => (s.id === session.id ? { ...s, isTrusted: prevTrusted } : s))
+      );
       handleApiError(error, 'Failed to update device trust');
     } finally {
       setTogglingTrust(null);

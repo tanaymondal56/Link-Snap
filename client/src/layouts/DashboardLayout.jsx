@@ -19,7 +19,9 @@ import {
 import { cn } from '../utils/cn';
 import { getEffectiveTier } from '../utils/subscriptionUtils';
 import { applyTierTheme, TIER_BADGES } from '../utils/tierTheme';
-import { isBetaOrStagingHost, getBuildInfo } from '../pwa';
+import { isBetaOrStagingHost, getBuildInfo, checkForPWAUpdate, hasPendingPWAUpdate, updateAppServiceWorker } from '../pwa';
+import { prefetchRoute, scheduleDashboardPrewarm } from '../utils/prefetch';
+import { triggerSoftRefresh } from '../utils/queryCache';
 
 import { Loader2 } from 'lucide-react';
 
@@ -100,6 +102,29 @@ const DashboardLayout = () => {
   // Check if user has Pro/Business tier
   const userTier = user?.role === 'master_admin' ? 'master' : getEffectiveTier(user);
   const tierBadge = TIER_BADGES[userTier] || null;
+  const userId = user?._id || user?.id;
+
+  // Idle background pre-warming of core dashboard route chunks for 0ms switches & offline resilience
+  useEffect(() => {
+    if (!userId) return;
+    scheduleDashboardPrewarm({ includeBio: user?.role !== 'master_admin' });
+  }, [userId, user?.role]);
+
+  const handleSoftRefresh = async () => {
+    const [handled] = await Promise.all([
+      triggerSoftRefresh(),
+      checkForPWAUpdate(true).catch(() => {}),
+    ]);
+    return handled;
+  };
+
+  const handleHardRefresh = () => {
+    if (hasPendingPWAUpdate()) {
+      void updateAppServiceWorker(true);
+      return;
+    }
+    window.location.reload();
+  };
 
   // ─── Apply Tier Theme ───────────────────────────────────────────────────
   // Runs whenever user data changes. CSS @property transitions handle the
@@ -240,7 +265,11 @@ const DashboardLayout = () => {
               <Link
                 key={item.name}
                 to={item.href}
+                viewTransition
                 onClick={() => setIsSidebarOpen(false)}
+                onMouseEnter={() => prefetchRoute(item.href, { userId, isBioLocked: userTier === 'free' })}
+                onFocus={() => prefetchRoute(item.href, { userId, isBioLocked: userTier === 'free' })}
+                onTouchStart={() => prefetchRoute(item.href, { userId, isBioLocked: userTier === 'free' })}
                 title={isCollapsed ? item.name : undefined}
                 className={cn(
                   'flex items-center gap-3 py-3 rounded-xl text-sm font-medium transition-all duration-200 group',
@@ -471,6 +500,9 @@ const DashboardLayout = () => {
               {location.pathname !== '/dashboard/settings' && (
                 <Link
                   to="/dashboard/settings"
+                  viewTransition
+                  onMouseEnter={() => prefetchRoute('/dashboard/settings', { userId })}
+                  onFocus={() => prefetchRoute('/dashboard/settings', { userId })}
                   aria-label="Settings"
                   className="h-8 w-8 rounded-full bg-white/5 border border-white/10 flex items-center justify-center text-gray-400 hover:text-white hover:bg-white/10 transition-colors"
                 >
@@ -483,7 +515,7 @@ const DashboardLayout = () => {
 
         {/* Scrollable Content Area — overflow-x-clip stops accidental sideways touch panning */}
         <main id="main-content" className="flex-1 overflow-y-auto overflow-x-clip overscroll-contain p-4 pb-24 lg:p-8">
-          <LazyPullToRefresh onRefresh={() => window.location.reload()}>
+          <LazyPullToRefresh onRefresh={handleSoftRefresh} onHardRefresh={handleHardRefresh}>
             <div className="max-w-6xl mx-auto min-w-0 min-h-[calc(100dvh-8rem)] animate-fade-in">
               <Outlet context={{ onLinkCreated: handleLinkCreated }} />
             </div>

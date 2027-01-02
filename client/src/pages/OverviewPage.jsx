@@ -27,22 +27,39 @@ import BadgeTooltip from '../components/ui/BadgeTooltip';
 import { getTierConfig } from '../config/subscriptionTiers';
 import { getEffectiveTier } from '../utils/subscriptionUtils';
 import { OverviewSkeleton } from '../components/ui/Skeletons';
+import {
+  userQueryKey,
+  getCachedQuery,
+  getInflightQuery,
+  setCachedQuery,
+  registerSoftRefreshHandler,
+} from '../utils/queryCache';
 
 const OverviewPage = () => {
   const { user, isAuthChecking } = useAuth();
   const userId = user?._id || user?.id;
+  const overviewCacheKey = userQueryKey(userId, 'overview-stats');
+  const initialCached = getCachedQuery(overviewCacheKey, { persist: true })?.data;
   const location = useLocation();
   const navigate = useNavigate();
   const abortControllerRef = useRef(null);
-  const [stats, setStats] = useState({
-    totalLinks: 0,
-    totalClicks: 0,
-    linksThisMonth: 0,
-    clicksThisMonth: 0,
-  });
-  const [recentLinks, setRecentLinks] = useState([]);
-  const [topLinks, setTopLinks] = useState([]);
-  const [isLoading, setIsLoading] = useState(true);
+  const [stats, setStats] = useState(
+    () =>
+      initialCached?.stats || {
+        totalLinks: 0,
+        totalClicks: 0,
+        linksThisMonth: 0,
+        clicksThisMonth: 0,
+      }
+  );
+  const [recentLinks, setRecentLinks] = useState(() =>
+    Array.isArray(initialCached?.recentLinks) ? initialCached.recentLinks : []
+  );
+  const [topLinks, setTopLinks] = useState(() =>
+    Array.isArray(initialCached?.topLinks) ? initialCached.topLinks : []
+  );
+  const [isLoading, setIsLoading] = useState(() => !initialCached?.stats);
+  const hasHydratedRef = useRef(Boolean(initialCached?.stats));
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
   const [createdLink, setCreatedLink] = useState(null);
 
@@ -54,7 +71,28 @@ const OverviewPage = () => {
     }
   }, [location.state, location.pathname, navigate]);
 
-  const fetchOverviewData = useCallback(async () => {
+  const fetchOverviewData = useCallback(async ({ force = false } = {}) => {
+    const cacheKey = userQueryKey(userId, 'overview-stats');
+    if (!force && cacheKey) {
+      const cached = getCachedQuery(cacheKey, { persist: true });
+      if (cached?.data?.stats) {
+        setStats({
+          totalLinks: cached.data.stats.totalLinks ?? 0,
+          totalClicks: cached.data.stats.totalClicks ?? 0,
+          linksThisMonth: cached.data.stats.linksThisMonth ?? 0,
+          clicksThisMonth: cached.data.stats.clicksThisMonth ?? 0,
+        });
+        setRecentLinks(Array.isArray(cached.data.recentLinks) ? cached.data.recentLinks : []);
+        setTopLinks(Array.isArray(cached.data.topLinks) ? cached.data.topLinks : []);
+        hasHydratedRef.current = true;
+        setIsLoading(false);
+        // Short-circuit if freshly prefetched within 15s
+        if (!cached.stale && Date.now() - cached.updatedAt < 15_000) {
+          return;
+        }
+      }
+    }
+
     if (abortControllerRef.current) {
       abortControllerRef.current.abort();
     }
@@ -62,20 +100,29 @@ const OverviewPage = () => {
     abortControllerRef.current = controller;
 
     try {
-      // Prefer dedicated server-side $facet overview-stats endpoint, with graceful fallback
+      // Prefer dedicated server-side $facet overview-stats endpoint (coalescing with any in-flight hover prefetch)
       try {
-        const { data } = await api.get('/url/overview-stats', {
-          signal: controller.signal,
-        });
+        const inflight = !force ? getInflightQuery(cacheKey) : null;
+        const data = inflight
+          ? await inflight
+          : (await api.get('/url/overview-stats', { signal: controller.signal })).data;
+        if (controller.signal.aborted) return;
         if (data?.stats) {
-          setStats({
-            totalLinks: data.stats.totalLinks ?? 0,
-            totalClicks: data.stats.totalClicks ?? 0,
-            linksThisMonth: data.stats.linksThisMonth ?? 0,
-            clicksThisMonth: data.stats.clicksThisMonth ?? 0,
-          });
-          setRecentLinks(Array.isArray(data.recentLinks) ? data.recentLinks : []);
-          setTopLinks(Array.isArray(data.topLinks) ? data.topLinks : []);
+          const normalized = {
+            stats: {
+              totalLinks: data.stats.totalLinks ?? 0,
+              totalClicks: data.stats.totalClicks ?? 0,
+              linksThisMonth: data.stats.linksThisMonth ?? 0,
+              clicksThisMonth: data.stats.clicksThisMonth ?? 0,
+            },
+            recentLinks: Array.isArray(data.recentLinks) ? data.recentLinks : [],
+            topLinks: Array.isArray(data.topLinks) ? data.topLinks : [],
+          };
+          setStats(normalized.stats);
+          setRecentLinks(normalized.recentLinks);
+          setTopLinks(normalized.topLinks);
+          hasHydratedRef.current = true;
+          if (cacheKey) setCachedQuery(cacheKey, normalized, { persist: true });
           return;
         }
       } catch (overviewErr) {
@@ -109,22 +156,34 @@ const OverviewPage = () => {
         .filter((link) => new Date(link.createdAt) >= startOfMonth)
         .reduce((acc, link) => acc + (link.clicks || 0), 0);
 
-      setStats({
+      const nextStats = {
         totalLinks: typeof data.total === 'number' ? data.total : links.length,
         totalClicks,
         linksThisMonth,
         clicksThisMonth,
-      });
-
+      };
       // Get 5 most recent links (non-mutating ES2023 .toSorted)
-      const sorted = links.toSorted((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
-      setRecentLinks(sorted.slice(0, 5));
-
+      const sorted = links.toSorted((a, b) => new Date(b.createdAt) - new Date(a.createdAt)).slice(0, 5);
       // Get top 5 by clicks (non-mutating ES2023 .toSorted)
-      const topByClicks = links.toSorted((a, b) => (b.clicks || 0) - (a.clicks || 0));
-      setTopLinks(topByClicks.slice(0, 5));
+      const topByClicks = links.toSorted((a, b) => (b.clicks || 0) - (a.clicks || 0)).slice(0, 5);
+
+      setStats(nextStats);
+      setRecentLinks(sorted);
+      setTopLinks(topByClicks);
+      hasHydratedRef.current = true;
+      if (cacheKey) {
+        setCachedQuery(
+          cacheKey,
+          { stats: nextStats, recentLinks: sorted, topLinks: topByClicks },
+          { persist: true }
+        );
+      }
     } catch (error) {
       if (error.name === 'CanceledError' || error.code === 'ERR_CANCELED' || controller.signal.aborted) {
+        return;
+      }
+      // When offline with cached data already rendered, suppress noisy error toast
+      if (!navigator.onLine && hasHydratedRef.current) {
         return;
       }
       console.error(error);
@@ -134,7 +193,12 @@ const OverviewPage = () => {
         setIsLoading(false);
       }
     }
-  }, []);
+  }, [userId]);
+
+  // Register in-place soft pull-to-refresh handler
+  useEffect(() => {
+    return registerSoftRefreshHandler(() => fetchOverviewData({ force: true }));
+  }, [fetchOverviewData]);
 
   useEffect(() => {
     // Only fetch data when user is authenticated AND auth check is complete
@@ -151,7 +215,7 @@ const OverviewPage = () => {
   // Reactively refresh overview metrics when links are created, updated, or deleted
   useEffect(() => {
     const refreshData = () => {
-      fetchOverviewData();
+      fetchOverviewData({ force: true });
     };
 
     window.addEventListener('link:created', refreshData);
@@ -166,7 +230,7 @@ const OverviewPage = () => {
 
   const handleLinkCreated = (newLink) => {
     setCreatedLink(newLink);
-    fetchOverviewData(); // Refresh stats
+    fetchOverviewData({ force: true }); // Refresh stats
   };
 
   if (isLoading) {

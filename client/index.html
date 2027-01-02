@@ -101,23 +101,63 @@
       }
       .loading-screen {
         display: flex;
+        flex-direction: column;
         align-items: center;
         justify-content: center;
-        min-height: 100vh;
-        background: #030712;
+        gap: 1.25rem;
+        min-height: 100dvh;
+        background: radial-gradient(ellipse at top right, rgba(30, 58, 138, 0.18), #030712 55%);
       }
-      .spinner {
-        width: 3rem;
-        height: 3rem;
-        border: 0.25rem solid rgba(139, 92, 246, 0.2);
-        border-top-color: #8b5cf6;
-        border-radius: 50%;
-        animation: spin 1s linear infinite;
-        will-change: transform;
+      .boot-brand {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        width: 3.5rem;
+        height: 3.5rem;
+        border-radius: 1rem;
+        background: linear-gradient(135deg, #3b82f6, #9333ea);
+        box-shadow: 0 8px 28px rgba(139, 92, 246, 0.28);
+        animation: boot-pulse 1.8s ease-in-out infinite;
       }
-      @keyframes spin {
-        to {
-          transform: rotate(360deg);
+      .boot-bar {
+        width: 7.5rem;
+        height: 0.25rem;
+        border-radius: 9999px;
+        background: rgba(255, 255, 255, 0.08);
+        overflow: hidden;
+        position: relative;
+      }
+      .boot-bar::after {
+        content: '';
+        position: absolute;
+        inset: 0;
+        width: 45%;
+        border-radius: 9999px;
+        background: linear-gradient(90deg, #60a5fa, #a855f7);
+        animation: boot-slide 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+      }
+      @keyframes boot-pulse {
+        0%, 100% {
+          transform: scale(1);
+          opacity: 0.92;
+        }
+        50% {
+          transform: scale(1.05);
+          opacity: 1;
+        }
+      }
+      @keyframes boot-slide {
+        0% {
+          transform: translateX(-110%);
+        }
+        100% {
+          transform: translateX(240%);
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .boot-brand,
+        .boot-bar::after {
+          animation: none;
         }
       }
       /* Prevent FOUC */
@@ -160,9 +200,15 @@
   </head>
   <body>
     <div id="root">
-      <!-- Initial loading skeleton to prevent blank screen -->
-      <div class="loading-screen">
-        <div class="spinner"></div>
+      <!-- Zero-CLS branded boot shell before React mounts -->
+      <div class="loading-screen" aria-label="Loading Link Snap">
+        <div class="boot-brand" aria-hidden="true">
+          <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+            <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+          </svg>
+        </div>
+        <div class="boot-bar" aria-hidden="true"></div>
       </div>
     </div>
     <script data-cfasync="false" type="module" src="/src/main.jsx"></script>

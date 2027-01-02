@@ -38,10 +38,32 @@ const MobileBackButton = () => {
   }, []);
 
   const handleBack = () => {
+    const prefersReducedMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+
+    const clearBackHint = () => {
+      delete document.documentElement.dataset.nav;
+    };
+
     if (window.history.length > 1) {
+      if (!prefersReducedMotion && typeof document.startViewTransition === 'function') {
+        document.documentElement.dataset.nav = 'back';
+        try {
+          const vt = document.startViewTransition(() => {
+            navigate(-1);
+          });
+          vt.finished.finally(clearBackHint);
+          return;
+        } catch {
+          clearBackHint();
+        }
+      }
       navigate(-1);
     } else {
-      navigate('/');
+      document.documentElement.dataset.nav = 'back';
+      setTimeout(clearBackHint, 450);
+      navigate('/', { viewTransition: !prefersReducedMotion });
     }
   };
 

@@ -163,6 +163,8 @@ export default defineConfig(async ({ mode }) => {
           // go through NetworkFirst below (fresh index.html when online, instant precache fallback offline).
           directoryIndex: null,
           navigateFallback: null,
+          // Enable Navigation Preload so cold PWA launches fetch index.html in parallel with SW boot
+          navigationPreload: true,
           // skipWaiting:true + clientsClaim:true activates new SWs immediately without getting stuck
           // in waiting state on iOS Safari standalone PWAs
           skipWaiting: true,
@@ -171,6 +173,52 @@ export default defineConfig(async ({ mode }) => {
           cleanupOutdatedCaches: true,
           // Runtime caching for SPA navigation, versioned assets, and offline resilience
           runtimeCaching: [
+            {
+              // Strictly public, non-personalized read-only APIs: instant SWR load + offline viewing
+              urlPattern: ({ sameOrigin, request, url }) => {
+                if (!sameOrigin || request.method !== 'GET') return false;
+                const p = url.pathname;
+                return p === '/api/changelog' || p === '/api/subscription/pricing';
+              },
+              handler: 'StaleWhileRevalidate',
+              options: {
+                cacheName: 'public-api-cache',
+                cacheableResponse: {
+                  statuses: [200],
+                },
+                expiration: {
+                  maxEntries: 20,
+                  maxAgeSeconds: 10 * 60, // 10 minutes
+                },
+              },
+            },
+            {
+              // Public bio profiles & roadmap: NetworkFirst (2s timeout) so signed-in owners
+              // always see immediate edits/votes while anonymous visitors hit CF edge cache
+              // (<20ms) and offline visits fall back cleanly to cache.
+              urlPattern: ({ sameOrigin, request, url }) => {
+                if (!sameOrigin || request.method !== 'GET') return false;
+                const p = url.pathname;
+                if (p === '/api/changelog/roadmap') return true;
+                return (
+                  /^\/api\/bio\/[a-zA-Z0-9_-]{3,30}$/.test(p) &&
+                  p.toLowerCase() !== '/api/bio/me' &&
+                  p.toLowerCase() !== '/api/bio/toggle'
+                );
+              },
+              handler: 'NetworkFirst',
+              options: {
+                cacheName: 'dynamic-public-api-cache',
+                networkTimeoutSeconds: 2,
+                cacheableResponse: {
+                  statuses: [200],
+                },
+                expiration: {
+                  maxEntries: 30,
+                  maxAgeSeconds: 30 * 60, // 30 minutes
+                },
+              },
+            },
             {
               // SPA document navigations (excluding /api, internal, and short-link/preview redirects):
               // NetworkFirst ensures fresh index.html whenever online, falling back to cached HTML

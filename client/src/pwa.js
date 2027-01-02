@@ -711,6 +711,13 @@ export const forceClearCacheAndRenew = async () => {
   try {
     localStorage.removeItem('app_version_cache_v2');
     sessionStorage.removeItem('pwa_update_available');
+    // Purge user-scoped SWR localStorage cache entries on full renewal
+    const qcKeys = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith('ls_qc_v1:')) qcKeys.push(k);
+    }
+    qcKeys.forEach((k) => localStorage.removeItem(k));
   } catch {
     // Ignore storage errors
   }

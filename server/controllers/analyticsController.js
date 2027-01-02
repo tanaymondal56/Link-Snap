@@ -165,6 +165,10 @@ export const getUrlAnalytics = async (req, res) => {
 
         if (cached) {
             // Always return fresh URL object (click count etc may update), inject cached analytics
+            res.setHeader('Cache-Control', 'private, no-cache, must-revalidate');
+            res.removeHeader('Pragma');
+            res.removeHeader('Expires');
+            res.setHeader('Surrogate-Control', 'no-store');
             return res.json({ url, analytics: cached });
         }
         
@@ -267,6 +271,11 @@ export const getUrlAnalytics = async (req, res) => {
             return computed;
         });
 
+        // Allow private browser ETag revalidation (304 Not Modified) while strictly forbidding proxy/CDN caching
+        res.setHeader('Cache-Control', 'private, no-cache, must-revalidate');
+        res.removeHeader('Pragma');
+        res.removeHeader('Expires');
+        res.setHeader('Surrogate-Control', 'no-store');
         res.json({ url, analytics: analyticsData });
 
     } catch (error) {

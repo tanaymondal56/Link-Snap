@@ -51,10 +51,24 @@ const EDGE_CACHEABLE_GET_PATHS = new Set([
   '/api/subscription/pricing',
 ]);
 
+// Public Link-in-Bio profiles (`/api/bio/:username`) — strictly excludes `/api/bio/me`.
+const PUBLIC_BIO_PATH_RE = /^\/api\/bio\/([a-zA-Z0-9_-]{3,30})$/;
+
+const isPublicBioPath = (normalizedPath) => {
+  const match = PUBLIC_BIO_PATH_RE.exec(normalizedPath);
+  if (!match) return false;
+  const segment = match[1].toLowerCase();
+  return segment !== 'me' && segment !== 'toggle';
+};
+
+const isEdgeCacheableGetPath = (normalizedPath) =>
+  EDGE_CACHEABLE_GET_PATHS.has(normalizedPath) || isPublicBioPath(normalizedPath);
+
 // Internal deep health endpoints are gated at the public BFF when HEALTH_CHECK_SECRET is configured
 const GATED_DEEP_HEALTH_PATHS = new Set(['/api/health/deep', '/api/ready']);
 
-// Public endpoints that return per-user fields (e.g. hasVoted) when auth cookies are present.
+// Public endpoints that return per-user fields (e.g. hasVoted) or should bypass edge cache
+// for signed-in owners previewing immediate edits (public bio).
 const PERSONALIZED_IF_AUTH_COOKIE_PATHS = new Set(['/api/changelog/roadmap']);
 
 // Only allowlisted pagination query params are preserved in synthetic cache keys.
@@ -74,7 +88,8 @@ const isNullBodyStatus = (status) => status === 204 || status === 205 || status 
 const normalizePath = (pathname) => (pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname);
 
 const buildEdgeCacheKey = (reqUrl, normalizedPath) => {
-  const canonical = new URL(normalizedPath, reqUrl.origin);
+  const cachePath = isPublicBioPath(normalizedPath) ? normalizedPath.toLowerCase() : normalizedPath;
+  const canonical = new URL(cachePath, reqUrl.origin);
   for (const key of SAFE_CACHE_QUERY_PARAMS) {
     const val = reqUrl.searchParams.get(key);
     if (val !== null && val !== '') {
@@ -119,11 +134,14 @@ export async function onRequest(context) {
   const edgeCache = typeof caches !== 'undefined' && caches.default ? caches.default : null;
   const hasAuthHeader = Boolean(request.headers.get('authorization'));
   const hasAuthCookie = AUTH_COOKIE_RE.test(request.headers.get('cookie') || '');
+  const bypassForAuthCookie =
+    hasAuthCookie &&
+    (PERSONALIZED_IF_AUTH_COOKIE_PATHS.has(normalizedPath) || isPublicBioPath(normalizedPath));
   const isCacheEligibleRequest =
     request.method === 'GET' &&
-    EDGE_CACHEABLE_GET_PATHS.has(normalizedPath) &&
+    isEdgeCacheableGetPath(normalizedPath) &&
     !hasAuthHeader &&
-    !(PERSONALIZED_IF_AUTH_COOKIE_PATHS.has(normalizedPath) && hasAuthCookie);
+    !bypassForAuthCookie;
 
   let cacheKey = null;
   if (edgeCache && isCacheEligibleRequest) {
@@ -243,6 +261,10 @@ export async function onRequest(context) {
     if (isCacheableResponse) {
       responseHeaders.set('X-Edge-Cache', 'MISS');
     } else if (isCacheEligibleRequest) {
+      responseHeaders.set('X-Edge-Cache', 'BYPASS');
+    } else if (bypassForAuthCookie && isPublicBioPath(normalizedPath)) {
+      // Signed-in owner previewing a bio page: never cache in browser or shared proxies
+      responseHeaders.set('Cache-Control', 'private, no-cache, must-revalidate');
       responseHeaders.set('X-Edge-Cache', 'BYPASS');
     }
 

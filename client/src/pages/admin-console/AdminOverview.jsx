@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useCallback } from 'react';
 import { 
   Users, 
   Link as LinkIcon, 
@@ -16,49 +16,84 @@ import { Link } from 'react-router';
 
 import { useAuth } from '../../context/AuthContext';
 import { AdminOverviewSkeleton } from '../../components/ui/Skeletons';
+import {
+  userQueryKey,
+  getCachedQuery,
+  setCachedQuery,
+  registerSoftRefreshHandler,
+} from '../../utils/queryCache';
 
 const AdminOverview = () => {
-  const { isAuthChecking } = useAuth();
-  const [stats, setStats] = useState({ totalUsers: 0, totalUrls: 0, totalClicks: 0 });
-  const [health, setHealth] = useState({ status: 'loading', uptime: 0 });
-  const [recentUsers, setRecentUsers] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const { user, isAuthChecking } = useAuth();
+  const userId = user?._id || user?.id;
+  const cacheKey = userQueryKey(userId, 'admin:overview');
+  const initialCached = getCachedQuery(cacheKey, { persist: false })?.data;
+  const [stats, setStats] = useState(
+    () => initialCached?.stats || { totalUsers: 0, totalUrls: 0, totalClicks: 0 }
+  );
+  const [health, setHealth] = useState(() => initialCached?.health || { status: 'loading', uptime: 0 });
+  const [recentUsers, setRecentUsers] = useState(() => initialCached?.recentUsers || []);
+  const [loading, setLoading] = useState(() => !initialCached);
 
-  useEffect(() => {
-    // Wait for auth check to complete (ensure token is ready)
-    if (isAuthChecking) return;
+  const fetchData = useCallback(
+    async ({ signal, force = false } = {}) => {
+      const key = userQueryKey(userId, 'admin:overview');
+      const cached = !force ? getCachedQuery(key, { persist: false }) : null;
+      if (cached?.data && !cached.stale && Date.now() - cached.updatedAt < 15_000) {
+        setStats(cached.data.stats);
+        setRecentUsers(cached.data.recentUsers);
+        setHealth(cached.data.health);
+        setLoading(false);
+        return;
+      }
 
-    const controller = new AbortController();
-
-    const fetchData = async () => {
       try {
         const [statsRes, usersRes, healthRes] = await Promise.all([
-          api.get('/admin/stats', { signal: controller.signal }),
-          api.get('/admin/users', { signal: controller.signal }),
-          api.get('/health', { signal: controller.signal })
+          api.get('/admin/stats', { signal }),
+          api.get('/admin/users', { signal }),
+          api.get('/health', { signal }),
         ]);
-        
+
+        const usersData = usersRes.data.users || usersRes.data || [];
+        const sortedUsers = usersData
+          .toSorted((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
+          .slice(0, 5);
+
         setStats(statsRes.data);
-        // Handle both paginated { users: [...] } and legacy array response
-        const usersData = usersRes.data.users || usersRes.data;
-        const sortedUsers = usersData.toSorted((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
-        setRecentUsers(sortedUsers.slice(0, 5));
+        setRecentUsers(sortedUsers);
         setHealth(healthRes.data);
+        if (key) {
+          setCachedQuery(
+            key,
+            { stats: statsRes.data, recentUsers: sortedUsers, health: healthRes.data },
+            { persist: false }
+          );
+        }
       } catch (error) {
-        if (error.name === 'CanceledError' || error.code === 'ERR_CANCELED' || controller.signal.aborted) {
+        if (error.name === 'CanceledError' || error.code === 'ERR_CANCELED' || signal?.aborted) {
           return;
         }
         console.error('Failed to load overview data', error);
       } finally {
-        if (!controller.signal.aborted) {
+        if (!signal?.aborted) {
           setLoading(false);
         }
       }
-    };
+    },
+    [userId]
+  );
 
-    fetchData();
+  useEffect(() => {
+    if (isAuthChecking) return;
+    const controller = new AbortController();
+    fetchData({ signal: controller.signal });
     return () => controller.abort();
-  }, [isAuthChecking]);
+  }, [isAuthChecking, fetchData]);
+
+  // Register smooth in-place pull-to-refresh handler
+  useEffect(() => {
+    return registerSoftRefreshHandler(() => fetchData({ force: true }));
+  }, [fetchData]);
 
   // Helper to format uptime in seconds to readable format
   const formatUptime = (seconds) => {

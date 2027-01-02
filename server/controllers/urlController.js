@@ -472,8 +472,17 @@ const getOverviewStats = async (req, res, next) => {
         const userIdStr = String(userId);
         const cacheKey = `ls:overview:${userIdStr}`;
 
+        // Allow private browser ETag revalidation (304 Not Modified) while strictly forbidding proxy/CDN caching
+        const setPrivateRevalidateHeaders = () => {
+            res.setHeader('Cache-Control', 'private, no-cache, must-revalidate');
+            res.removeHeader('Pragma');
+            res.removeHeader('Expires');
+            res.setHeader('Surrogate-Control', 'no-store');
+        };
+
         const cached = await redisGet(cacheKey).catch(() => null);
         if (cached) {
+            setPrivateRevalidateHeaders();
             return res.json(cached);
         }
 
@@ -550,6 +559,7 @@ const getOverviewStats = async (req, res, next) => {
             return computed;
         });
 
+        setPrivateRevalidateHeaders();
         res.json(payload);
     } catch (error) {
         next(error);

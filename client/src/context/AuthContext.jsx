@@ -2,6 +2,7 @@ import { createContext, useContext, useState, useEffect, useCallback, useRef } f
 import api, { refreshSession } from '../api/axios';
 import showToast from '../utils/toastUtils';
 import { clearLinksCache } from '../utils/offlineCache';
+import { clearQueryCache } from '../utils/queryCache';
 
 const clearUserLocalStorage = () => {
   try {
@@ -11,6 +12,7 @@ const clearUserLocalStorage = () => {
     localStorage.removeItem('linksnap_create_link_draft');
     localStorage.removeItem('changelog_draft');
     clearLinksCache();
+    clearQueryCache();
   } catch {
     /* ignore storage errors */
   }

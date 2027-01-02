@@ -1,5 +1,6 @@
 import { NavLink } from 'react-router';
 import { useAuth } from '../../context/AuthContext';
+import { prefetchRoute } from '../../utils/prefetch';
 import {
   LayoutDashboard,
   Users,
@@ -17,6 +18,7 @@ import {
 
 const AdminSidebar = ({ isOpen, onClose }) => {
   const { user } = useAuth();
+  const userId = user?._id || user?.id;
 
   const navItems = [
     { path: '/admin-console/overview', icon: LayoutDashboard, label: 'Overview' },
@@ -70,7 +72,11 @@ const AdminSidebar = ({ isOpen, onClose }) => {
             <NavLink
               key={item.path}
               to={item.path}
+              viewTransition
               onClick={onClose}
+              onMouseEnter={() => prefetchRoute(item.path, { userId })}
+              onFocus={() => prefetchRoute(item.path, { userId })}
+              onTouchStart={() => prefetchRoute(item.path, { userId })}
               className={({ isActive }) => `
                 flex items-center gap-3 px-4 py-3 rounded-xl transition-all duration-300 group
                 ${isActive 
@@ -98,7 +104,10 @@ const AdminSidebar = ({ isOpen, onClose }) => {
         <div className="mt-auto pt-6 border-t border-white/5 space-y-2">
           <NavLink
             to="/dashboard"
+            viewTransition
             onClick={onClose}
+            onMouseEnter={() => prefetchRoute('/dashboard/overview', { userId })}
+            onFocus={() => prefetchRoute('/dashboard/overview', { userId })}
             className="flex items-center gap-3 px-4 py-3 rounded-xl text-gray-500 hover:text-gray-300 hover:bg-white/5 transition-all"
           >
             <ChevronLeft size={20} />

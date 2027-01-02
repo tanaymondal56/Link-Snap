@@ -1,4 +1,4 @@
-import { useState, useEffect, lazy, Suspense } from 'react';
+import { useState, useEffect, useCallback, lazy, Suspense } from 'react';
 import { useParams, Link } from 'react-router';
 import {
   ArrowLeft,
@@ -17,6 +17,13 @@ import { useAuth } from '../context/AuthContext';
 import { sanitizeHref } from '../utils/urlUtils';
 import showToast from '../utils/toastUtils';
 import { AnalyticsSkeleton } from '../components/ui/Skeletons';
+import {
+  userQueryKey,
+  getCachedQuery,
+  getInflightQuery,
+  setCachedQuery,
+  registerSoftRefreshHandler,
+} from '../utils/queryCache';
 const ClickChart = lazy(() => import('../components/charts/ClickChart'));
 const DeviceChart = lazy(() => import('../components/charts/DeviceChart'));
 const LocationChart = lazy(() => import('../components/charts/LocationChart'));
@@ -31,64 +38,120 @@ const DATE_RANGES = [
 
 const AnalyticsPage = () => {
   const { user, isAuthChecking } = useAuth();
+  const userId = user?._id || user?.id;
   const { shortId } = useParams();
-  const [data, setData] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
-  const [error, setError] = useState(null);
+  const userTz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
   const [range, setRange] = useState('all');
   const [excludeBots, setExcludeBots] = useState(false);
+
+  const buildCacheKey = useCallback(
+    (sid, r, bots) =>
+      sid ? userQueryKey(userId, `analytics:${sid}:${r}:${bots}:${userTz}`) : null,
+    [userId, userTz]
+  );
+
+  const initialCached = getCachedQuery(buildCacheKey(shortId, 'all', false), { persist: true })?.data;
+  const [data, setData] = useState(() => initialCached || null);
+  const [loading, setLoading] = useState(() => Boolean(shortId) && !initialCached);
+  const [refreshing, setRefreshing] = useState(false);
+  const [error, setError] = useState(null);
   const [exporting, setExporting] = useState(false);
 
-  // Reset loaded data when navigating to a different link so skeleton renders cleanly
+  // Hydrate from SWR cache immediately on shortId/range/filter switch (0ms range toggles!)
   useEffect(() => {
-    setData(null);
-    setError(null);
-    setLoading(Boolean(shortId));
-  }, [shortId]);
+    if (!shortId) {
+      setData(null);
+      setError(null);
+      setLoading(false);
+      return;
+    }
+    const cached = getCachedQuery(buildCacheKey(shortId, range, excludeBots), { persist: true });
+    if (cached?.data) {
+      setData(cached.data);
+      setError(null);
+      setLoading(false);
+    } else {
+      setData(null);
+      setError(null);
+      setLoading(true);
+    }
+  }, [shortId, range, excludeBots, buildCacheKey]);
 
-  useEffect(() => {
-    const controller = new AbortController();
-    const fetchAnalytics = async () => {
+  const fetchAnalytics = useCallback(
+    async ({ signal, force = false } = {}) => {
+      if (!shortId) return;
+      const cacheKey = buildCacheKey(shortId, range, excludeBots);
+      const cached = !force ? getCachedQuery(cacheKey, { persist: true }) : null;
+      if (cached?.data && !cached.stale && Date.now() - cached.updatedAt < 30_000) {
+        setData(cached.data);
+        setLoading(false);
+        setRefreshing(false);
+        return;
+      }
+
       try {
         setError(null);
         setRefreshing(true);
-        const userTz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
-        const params = { tz: userTz, range };
-        if (excludeBots) {
-          params.excludeBots = 'true';
+        const inflight = !force ? getInflightQuery(cacheKey) : null;
+        let payload;
+        if (inflight) {
+          payload = await inflight;
+        } else {
+          const params = { tz: userTz, range };
+          if (excludeBots) {
+            params.excludeBots = 'true';
+          }
+          const response = await api.get(`/analytics/${shortId}`, {
+            params,
+            headers: { 'x-timezone': userTz },
+            signal,
+          });
+          payload = response.data;
         }
-        const response = await api.get(`/analytics/${shortId}`, {
-          params,
-          headers: { 'x-timezone': userTz },
-          signal: controller.signal,
-        });
-        setData(response.data);
+        if (signal?.aborted) return;
+        setData(payload);
+        if (cacheKey) {
+          setCachedQuery(cacheKey, payload, { persist: true });
+        }
       } catch (err) {
-        if (err.name === 'CanceledError' || err.code === 'ERR_CANCELED' || controller.signal.aborted) {
+        if (err.name === 'CanceledError' || err.code === 'ERR_CANCELED' || signal?.aborted) {
+          return;
+        }
+        if (!navigator.onLine && cached?.data) {
+          setData(cached.data);
           return;
         }
         console.error(err);
         setError(err.response?.data?.message || 'Failed to load analytics');
       } finally {
-        if (!controller.signal.aborted) {
+        if (!signal?.aborted) {
           setLoading(false);
           setRefreshing(false);
         }
       }
-    };
+    },
+    [shortId, range, excludeBots, userTz, buildCacheKey]
+  );
+
+  useEffect(() => {
+    const controller = new AbortController();
     // Only fetch if user is authenticated AND auth check is complete
     // This prevents 401 errors when cached user exists but token isn't refreshed yet
     if (shortId && user && !isAuthChecking) {
-      fetchAnalytics();
+      fetchAnalytics({ signal: controller.signal });
     } else if (!shortId) {
-      // No shortId provided - show empty state instead of loading
       setError(null);
       setLoading(false);
       setRefreshing(false);
     }
     return () => controller.abort();
-  }, [shortId, user, isAuthChecking, range, excludeBots]);
+  }, [shortId, user, isAuthChecking, fetchAnalytics]);
+
+  // Register smooth in-place pull-to-refresh handler
+  useEffect(() => {
+    if (!shortId) return undefined;
+    return registerSoftRefreshHandler(() => fetchAnalytics({ force: true }));
+  }, [shortId, fetchAnalytics]);
 
   const handleExportCsv = async () => {
     if (!shortId || exporting) return;

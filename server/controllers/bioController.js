@@ -87,12 +87,22 @@ export const getPublicProfile = async (req, res) => {
     // to prevent user enumeration attacks
     const notFoundResponse = { message: 'Profile not found' };
 
+    const setPublicBioCacheHeaders = () => {
+      // max-age=0 forces browser ETag revalidation (prevents stale owner previews after save);
+      // s-maxage=30, stale-while-revalidate=60 enables <20ms Cloudflare Edge caching for anonymous visitors.
+      res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=30, stale-while-revalidate=60');
+      res.removeHeader('Pragma');
+      res.removeHeader('Expires');
+      res.removeHeader('Surrogate-Control');
+    };
+
     // 1. Try Redis cache first (including negative-cache sentinel to prevent Cache Penetration)
     const cachedProfile = await redisGet(cacheKey);
     if (cachedProfile) {
       if (cachedProfile.__notFound) {
         return res.status(404).json(notFoundResponse);
       }
+      setPublicBioCacheHeaders();
       return res.json(cachedProfile);
     }
 
@@ -160,6 +170,7 @@ export const getPublicProfile = async (req, res) => {
       return res.status(404).json(notFoundResponse);
     }
 
+    setPublicBioCacheHeaders();
     res.json(responseData);
 
   } catch (error) {
