@@ -2500,11 +2500,13 @@ export const redirectUrl = async (req, res, next) => {
             }
 
             // Check if link is password protected (allow seamless pass-through if already unlocked via preview cookie)
+            let isPasswordUnlocked = false;
             if (cached.isPasswordProtected) {
                 const isUnlocked = await hasValidPasswordUnlockToken(req, cached, shortId);
                 if (!isUnlocked) {
                     return res.send(getPasswordEntryPage(shortId, cached.title, res.locals.nonce));
                 }
+                isPasswordUnlocked = true;
             }
 
             // Check if visitor is a known bot/crawler or burst clicker (Anti-EDoS & Quota Shield)
@@ -2543,7 +2545,21 @@ export const redirectUrl = async (req, res, next) => {
                     const timeDestination = getTimeBasedDestination(cached.timeRedirects);
                     if (timeDestination) {
                         if (!isBot) {
-                            trackVisit(cached._id, req, { deviceMatchType: 'time_redirect' });
+                            const matchedTimeRule = cached.timeRedirects?.rules?.find(
+                                (r) => r.destination === timeDestination
+                            );
+                            const timeMatchType = matchedTimeRule?.label?.trim()
+                                || (matchedTimeRule?.startTime && matchedTimeRule?.endTime
+                                    ? `${matchedTimeRule.startTime}-${matchedTimeRule.endTime}`
+                                    : 'time_window');
+                            trackVisit(cached._id, req, {
+                                deviceMatchType: 'time_redirect',
+                                timeMatchType,
+                                isPasswordUnlocked,
+                                ownerId: cached.ownerId || null,
+                                destinationUrl: timeDestination,
+                                isBot: false,
+                            });
                         }
                         res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
                         return res.redirect(timeDestination);
@@ -2556,7 +2572,14 @@ export const redirectUrl = async (req, res, next) => {
 
             // Async Analytics Tracking with device match type - only for legitimate visitors
             if (!isBot) {
-                trackVisit(cached._id, req, { deviceMatchType });
+                trackVisit(cached._id, req, {
+                    deviceMatchType,
+                    timeMatchType: null,
+                    isPasswordUnlocked,
+                    ownerId: cached.ownerId || null,
+                    destinationUrl: targetUrl,
+                    isBot: false,
+                });
             }
 
             // Preserve query parameters (UTM tags, etc.), stripping internal confirmation/unlock tokens
@@ -2660,11 +2683,13 @@ export const redirectUrl = async (req, res, next) => {
         }
 
         // Check if link is password protected (allow seamless pass-through if already unlocked via preview cookie)
+        let isPasswordUnlocked = false;
         if (url.isPasswordProtected) {
             const isUnlocked = await hasValidPasswordUnlockToken(req, url, shortId);
             if (!isUnlocked) {
                 return res.send(getPasswordEntryPage(shortId, url.title, res.locals.nonce));
             }
+            isPasswordUnlocked = true;
         }
 
         // Check if visitor is a known bot/crawler or burst clicker (Anti-EDoS & Quota Shield)
@@ -2701,7 +2726,21 @@ export const redirectUrl = async (req, res, next) => {
                     const timeDestination = getTimeBasedDestination(url.timeRedirects);
                     if (timeDestination) {
                         if (!isBot) {
-                            trackVisit(url._id, req, { deviceMatchType: 'time_redirect' });
+                            const matchedTimeRule = url.timeRedirects?.rules?.find(
+                                (r) => r.destination === timeDestination
+                            );
+                            const timeMatchType = matchedTimeRule?.label?.trim()
+                                || (matchedTimeRule?.startTime && matchedTimeRule?.endTime
+                                    ? `${matchedTimeRule.startTime}-${matchedTimeRule.endTime}`
+                                    : 'time_window');
+                            trackVisit(url._id, req, {
+                                deviceMatchType: 'time_redirect',
+                                timeMatchType,
+                                isPasswordUnlocked,
+                                ownerId: url.createdBy || null,
+                                destinationUrl: timeDestination,
+                                isBot: false,
+                            });
                         }
                         res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
                         return res.redirect(timeDestination);
@@ -2715,7 +2754,14 @@ export const redirectUrl = async (req, res, next) => {
 
         // Async Analytics Tracking with device match type - only for legitimate visitors
         if (!isBot) {
-            trackVisit(url._id, req, { deviceMatchType });
+            trackVisit(url._id, req, {
+                deviceMatchType,
+                timeMatchType: null,
+                isPasswordUnlocked,
+                ownerId: url.createdBy || null,
+                destinationUrl: targetUrl,
+                isBot: false,
+            });
         }
 
         // Preserve query parameters (UTM tags, etc.), stripping internal confirmation/unlock tokens

@@ -179,6 +179,9 @@ export async function onRequest(context) {
   const cf = request.cf || {};
   if (cf.city) headers.set('cf-ipcity', cf.city);
   if (cf.country) headers.set('cf-ipcountry', cf.country);
+  if (cf.region) headers.set('cf-region', cf.region);
+  if (cf.continent) headers.set('cf-ipcontinent', cf.continent);
+  if (cf.timezone) headers.set('cf-timezone', cf.timezone);
   const cfRay = request.headers.get('cf-ray');
   if (cfRay) headers.set('cf-ray', cfRay);
 

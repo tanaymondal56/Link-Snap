@@ -1,6 +1,11 @@
 import crypto from 'node:crypto';
 import express from 'express';
-import { getUrlAnalytics, exportUrlAnalyticsCsv } from '../controllers/analyticsController.js';
+import {
+    getOverviewAnalytics,
+    exportOverviewAnalyticsCsv,
+    getUrlAnalytics,
+    exportUrlAnalyticsCsv,
+} from '../controllers/analyticsController.js';
 import { trackEdgeClick, trackBulkClicks } from '../controllers/edgeAnalyticsController.js';
 import { protect } from '../middleware/authMiddleware.js';
 import logger from '../utils/logger.js';
@@ -18,17 +23,17 @@ const router = express.Router();
 const internalOnly = (req, res, next) => {
     const secret = req.headers['x-internal-analytics-secret'];
     const expectedSecret = process.env.INTERNAL_ANALYTICS_SECRET;
-    
+
     // In development, allow requests without secret for testing
     if (process.env.NODE_ENV === 'development' && !expectedSecret) {
         return next();
     }
-    
+
     if (!expectedSecret) {
         logger.warn('[EdgeAnalytics] INTERNAL_ANALYTICS_SECRET not configured');
         return res.status(503).end();
     }
-    
+
     // Security: Constant-time comparison to prevent timing side-channel attacks (CWE-208)
     const matches = (() => {
         if (!secret || typeof secret !== 'string') return false;
@@ -42,7 +47,7 @@ const internalOnly = (req, res, next) => {
         // Silent fail - don't reveal endpoint exists to attackers
         return res.status(404).end();
     }
-    
+
     next();
 };
 
@@ -58,7 +63,11 @@ router.post('/track-bulk', internalOnly, trackBulkClicks);
 // USER ANALYTICS - Protected routes for dashboard
 // ══════════════════════════════════════════════════════════════════════════════
 
-// Protected route to export analytics as downloadable CSV (mounted before /:shortId for clear precedence)
+// CRITICAL (Route Shadowing): Static /overview routes MUST be mounted BEFORE /:shortId
+router.get('/overview/export', protect, exportOverviewAnalyticsCsv);
+router.get('/overview', protect, getOverviewAnalytics);
+
+// Protected route to export link analytics as downloadable CSV (mounted before /:shortId)
 router.get('/:shortId/export', protect, exportUrlAnalyticsCsv);
 
 // Protected route to get analytics for a specific URL

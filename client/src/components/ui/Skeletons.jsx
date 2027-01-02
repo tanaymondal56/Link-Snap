@@ -137,25 +137,44 @@ export const OverviewSkeleton = () => (
 );
 
 export const AnalyticsSkeleton = () => (
-  <div className="space-y-8 pb-10" aria-busy="true" aria-live="polite">
-    <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 animate-pulse">
+  <div className="space-y-6 pb-10 min-w-0 max-w-full overflow-x-clip" aria-busy="true" aria-live="polite">
+    <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 animate-pulse">
       <div className="space-y-2.5">
-        <div className="skeleton h-4 w-36 rounded-md" />
-        <div className="skeleton h-8 w-64 rounded-lg" />
-        <div className="skeleton h-4 w-80 max-w-full rounded-md" />
+        <div className="skeleton h-4 w-32 rounded-md" />
+        <div className="skeleton h-8 w-64 max-w-full rounded-lg" />
+        <div className="skeleton h-4 w-72 max-w-full rounded-md" />
       </div>
-      <div className="flex items-center gap-3">
-        <div className="skeleton h-16 w-40 rounded-xl" />
-        <div className="skeleton h-11 w-32 rounded-xl" />
+      <div className="flex flex-wrap items-center gap-2.5">
+        <div className="skeleton h-10 w-56 rounded-xl" />
+        <div className="skeleton h-10 w-36 rounded-xl" />
+        <div className="skeleton h-10 w-28 rounded-xl" />
       </div>
     </div>
     <div className="flex flex-wrap items-center justify-between gap-3 animate-pulse">
-      <div className="flex gap-2">
+      <div className="flex gap-1.5">
         {[0, 1, 2, 3, 4].map((i) => (
-          <div key={i} className="skeleton h-9 w-14 rounded-lg" />
+          <div key={i} className="skeleton h-9 w-12 rounded-lg" />
         ))}
       </div>
-      <div className="skeleton h-9 w-36 rounded-lg" />
+      <div className="flex gap-2">
+        <div className="skeleton h-9 w-32 rounded-xl" />
+        <div className="skeleton h-9 w-24 rounded-xl" />
+      </div>
+    </div>
+    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      {[0, 1, 2, 3].map((i) => (
+        <div
+          key={i}
+          className="rounded-2xl border border-white/10 bg-white/5 p-5 space-y-3 animate-pulse"
+        >
+          <div className="flex items-center justify-between">
+            <div className="skeleton h-4 w-24 rounded-md" />
+            <div className="skeleton h-8 w-8 rounded-lg" />
+          </div>
+          <div className="skeleton h-8 w-20 rounded-lg" />
+          <div className="skeleton h-3 w-32 rounded-md" />
+        </div>
+      ))}
     </div>
     <div className="rounded-2xl border border-white/10 bg-white/5 p-6 space-y-4 animate-pulse">
       <div className="skeleton h-5 w-44 rounded-md" />
@@ -172,7 +191,7 @@ export const AnalyticsSkeleton = () => (
         </div>
       ))}
     </div>
-    <span className="sr-only">Loading link analytics…</span>
+    <span className="sr-only">Loading analytics…</span>
   </div>
 );
 

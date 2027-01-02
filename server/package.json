@@ -11,7 +11,7 @@
     "start:prod": "cross-env NODE_ENV=production node --env-file-if-exists=.env index.js",
     "dev": "cross-env NODE_ENV=development node --watch index.js",
     "lint": "eslint .",
-    "test": "node --test tests/data-and-redis.test.js tests/security-and-bugs.test.js tests/caching-and-ux.test.js"
+    "test": "node --test tests/data-and-redis.test.js tests/security-and-bugs.test.js tests/caching-and-ux.test.js tests/analytics-upgrade.test.js"
   },
   "keywords": [],
   "author": "",

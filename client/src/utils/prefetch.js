@@ -87,6 +87,21 @@ export const prefetchRoute = (path, { userId = null, isBioLocked = false } = {})
       },
       { staleTime: 20_000, persist: true }
     ).catch(() => {});
+  } else if (normalized === '/dashboard/analytics') {
+    const userTz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+    const key = userQueryKey(userId, `analytics:overview:30d:false:${userTz}`);
+    void fetchCachedQuery(
+      key,
+      async () => {
+        const { data } = await api.get('/analytics/overview', {
+          params: { tz: userTz, range: '30d' },
+          headers: { 'x-timezone': userTz },
+          skipConnectionErrorModal: true,
+        });
+        return data;
+      },
+      { staleTime: 30_000, persist: true }
+    ).catch(() => {});
   } else if (normalized === '/dashboard/bio' && !isBioLocked) {
     const key = userQueryKey(userId, 'bio:me');
     void fetchCachedQuery(
