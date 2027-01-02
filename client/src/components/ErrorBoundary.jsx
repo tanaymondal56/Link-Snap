@@ -1,6 +1,7 @@
 import { Component } from 'react';
 import { RefreshCw, AlertTriangle, Home } from 'lucide-react';
 import OfflineRouteFallback from './ui/OfflineRouteFallback';
+import { forceClearCacheAndRenew, updateAppServiceWorker } from '../pwa';
 
 class ErrorBoundary extends Component {
   constructor(props) {
@@ -94,14 +95,8 @@ class ErrorBoundary extends Component {
       
       if (!lastReload || now - parseInt(lastReload, 10) > 20000) {
         sessionStorage.setItem('chunk_error_reload_time', now.toString());
-        console.warn('Chunk load error detected while online. Triggering reload to retrieve latest assets...');
-        // Request SW update without unregistering
-        if ('serviceWorker' in navigator) {
-          navigator.serviceWorker.getRegistrations().then((registrations) => {
-            registrations.forEach((reg) => reg.update().catch(() => {}));
-          }).catch(() => {});
-        }
-        window.location.reload();
+        console.warn('Chunk load error detected while online. Updating to latest build...');
+        void updateAppServiceWorker(true);
       } else {
         console.error('Chunk load error persisted. Cooldown active. Showing error screen.');
       }
@@ -122,14 +117,9 @@ class ErrorBoundary extends Component {
         this.setState({ isOffline: true });
         return;
       }
-      // Request active service workers to update rather than killing them
-      if ('serviceWorker' in navigator) {
-        const registrations = await navigator.serviceWorker.getRegistrations();
-        await Promise.all(registrations.map((reg) => reg.update().catch(() => {})));
-      }
-      window.location.reload();
+      await forceClearCacheAndRenew();
     } catch (err) {
-      console.error('Failed to update service worker:', err);
+      console.error('Failed to clear cache and renew:', err);
       window.location.reload();
     }
   };

@@ -145,6 +145,7 @@ export default defineConfig(async ({ mode }) => {
           // lazy JS chunks are still runtime-cached on demand by the /assets/* CacheFirst rule below.
           globIgnores: [
             '**/build-meta.json',
+            '**/assets/404.html',
             '**/50x.html',
             '**/og-image.*',
             '**/vite.svg',
@@ -158,23 +159,46 @@ export default defineConfig(async ({ mode }) => {
             '**/assets/chart-vendor-*.js',
             '**/assets/EasterEgg*-*.js',
           ],
-          // Don't cache API calls
-          navigateFallback: 'index.html',
-          navigateFallbackDenylist: [
-            /^\/api/,           // API routes
-            /^\/__/,            // Internal routes
-            /^\/quiz/,          // Secondary apps
-            /^\/(?!(login|register|verify-email|verify-otp|forgot-password|reset-password|account-suspended|pricing|redeem|terms|privacy|cookies|changelog|roadmap|easter|dev|404|teapot|u|dashboard|admin|admin-console)(?=$|\/))[a-zA-Z0-9_-]{1,50}$/, // Short URL patterns
-            /^\/(?!(login|register|verify-email|verify-otp|forgot-password|reset-password|account-suspended|pricing|redeem|terms|privacy|cookies|changelog|roadmap|easter|dev|404|teapot|u|dashboard|admin|admin-console)(?=$|\/))[a-zA-Z0-9_-]{1,50}\+$/, // Preview URL patterns
-          ],
+          // Disable CacheFirst directoryIndex & navigateFallback so BOTH `/` and SPA subroutes
+          // go through NetworkFirst below (fresh index.html when online, instant precache fallback offline).
+          directoryIndex: null,
+          navigateFallback: null,
           // skipWaiting:true + clientsClaim:true activates new SWs immediately without getting stuck
           // in waiting state on iOS Safari standalone PWAs
           skipWaiting: true,
           clientsClaim: true,
           // Force SW update when any precached file changes
           cleanupOutdatedCaches: true,
-          // Runtime caching for static assets & offline fallbacks
+          // Runtime caching for SPA navigation, versioned assets, and offline resilience
           runtimeCaching: [
+            {
+              // SPA document navigations (excluding /api, internal, and short-link/preview redirects):
+              // NetworkFirst ensures fresh index.html whenever online, falling back to cached HTML
+              // or precached index.html within 3s when offline or on flaky mobile networks.
+              urlPattern: ({ sameOrigin, request, url }) => {
+                if (!sameOrigin || request.mode !== 'navigate') return false;
+                const p = url.pathname;
+                if (p.startsWith('/api') || p.startsWith('/__') || p.startsWith('/quiz')) return false;
+                const shortLinkRe =
+                  /^\/(?!(login|register|verify-email|verify-otp|forgot-password|reset-password|account-suspended|pricing|redeem|terms|privacy|cookies|changelog|roadmap|easter|dev|404|teapot|u|dashboard|admin|admin-console)(?=$|\/))[a-zA-Z0-9_-]{1,50}\+?$/;
+                return !shortLinkRe.test(p);
+              },
+              handler: 'NetworkFirst',
+              options: {
+                cacheName: 'html-shell',
+                networkTimeoutSeconds: 3,
+                cacheableResponse: {
+                  statuses: [200],
+                },
+                precacheFallback: {
+                  fallbackURL: 'index.html',
+                },
+                expiration: {
+                  maxEntries: 20,
+                  maxAgeSeconds: 7 * 24 * 60 * 60, // 7 days
+                },
+              },
+            },
             {
               // Immutable content-hashed Vite bundles (/assets/*) — versioned per build so
               // previous chunks stay available on open tabs until reload, then get pruned cleanly.
@@ -184,7 +208,7 @@ export default defineConfig(async ({ mode }) => {
               options: {
                 cacheName: `static-assets-${appBuildId}`,
                 cacheableResponse: {
-                  statuses: [0, 200],
+                  statuses: [200],
                 },
                 expiration: {
                   maxEntries: 250,

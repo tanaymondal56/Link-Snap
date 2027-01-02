@@ -215,6 +215,12 @@ export default function BetaPwaDiagnosticsPanel() {
                     {diag.sw.controlled ? ' (controlling)' : ''}
                   </span>
                 </p>
+                {diag.sw.scriptUrl && (
+                  <p className="truncate" title={diag.sw.scriptUrl}>
+                    <span className="text-gray-500">SW Script:</span>{' '}
+                    <span className="text-gray-300 font-mono">{diag.sw.scriptUrl}</span>
+                  </p>
+                )}
               </div>
             </div>
 
