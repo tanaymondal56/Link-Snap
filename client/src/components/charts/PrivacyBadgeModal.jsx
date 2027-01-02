@@ -14,7 +14,7 @@ import AppDialog from '../ui/AppDialog';
 const COLLECTED_ITEMS = [
   'Click timestamps (for trend, hourly & 7×24 activity heatmaps)',
   'Coarse Cloudflare edge GeoIP (Continent, Country, Region, City & Timezone)',
-  'Device category, coarse hardware brand, OS, browser & in-app browser family (e.g., Instagram, WhatsApp)',
+  'Device category, coarse hardware brand, OS, browser, in-app browser & HTTP protocol (e.g., HTTP/3)',
   'Primary language tag from Accept-Language (e.g., en, hi)',
   'Sanitized referrer domain, traffic channel & entry path (redirect, bio, qr, preview)',
   'Sanitized UTM campaign parameters (source, medium, campaign, term, content)',

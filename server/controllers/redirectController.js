@@ -2512,7 +2512,8 @@ export const redirectUrl = async (req, res, next) => {
             // Check if visitor is a known bot/crawler or burst clicker (Anti-EDoS & Quota Shield)
             const clientIP = getUserIP(req);
             const burstCheck = await recordClickBurst(clientIP, shortId);
-            const isBot = isBotRequest(req) || burstCheck.isBurst;
+            const isKnownBot = isBotRequest(req);
+            const isBot = isKnownBot || burstCheck.isBurst;
 
             // CHECK & INCREMENT USER USAGE (Atomic) - Only for legitimate non-bot visitors!
             if (cached.ownerId && !isBot) {
@@ -2544,7 +2545,7 @@ export const redirectUrl = async (req, res, next) => {
                 if (ownerSub && (ownerSub.role === 'admin' || hasFeature(ownerSub, 'time_redirects'))) {
                     const timeDestination = getTimeBasedDestination(cached.timeRedirects);
                     if (timeDestination) {
-                        if (!isBot) {
+                        if (!burstCheck.isBurst) {
                             const matchedTimeRule = cached.timeRedirects?.rules?.find(
                                 (r) => r.destination === timeDestination
                             );
@@ -2558,7 +2559,7 @@ export const redirectUrl = async (req, res, next) => {
                                 isPasswordUnlocked,
                                 ownerId: cached.ownerId || null,
                                 destinationUrl: timeDestination,
-                                isBot: false,
+                                isBot: isKnownBot,
                             });
                         }
                         res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
@@ -2570,15 +2571,15 @@ export const redirectUrl = async (req, res, next) => {
             // Device-based redirect logic
             const { targetUrl, deviceMatchType } = getDeviceRedirectUrl(cached, req.headers['user-agent']);
 
-            // Async Analytics Tracking with device match type - only for legitimate visitors
-            if (!isBot) {
+            // Async Analytics Tracking — record legitimate visits & non-burst bots (bots never consume user quota)
+            if (!burstCheck.isBurst) {
                 trackVisit(cached._id, req, {
                     deviceMatchType,
                     timeMatchType: null,
                     isPasswordUnlocked,
                     ownerId: cached.ownerId || null,
                     destinationUrl: targetUrl,
-                    isBot: false,
+                    isBot: isKnownBot,
                 });
             }
 
@@ -2695,7 +2696,8 @@ export const redirectUrl = async (req, res, next) => {
         // Check if visitor is a known bot/crawler or burst clicker (Anti-EDoS & Quota Shield)
         const clientIP = getUserIP(req);
         const burstCheck = await recordClickBurst(clientIP, shortId);
-        const isBot = isBotRequest(req) || burstCheck.isBurst;
+        const isKnownBot = isBotRequest(req);
+        const isBot = isKnownBot || burstCheck.isBurst;
 
         // CHECK & INCREMENT USER USAGE (Atomic) - Only for legitimate non-bot visitors!
         if (url.createdBy && !isBot) {
@@ -2725,7 +2727,7 @@ export const redirectUrl = async (req, res, next) => {
                 if (ownerFull.role === 'admin' || hasFeature(ownerFull, 'time_redirects')) {
                     const timeDestination = getTimeBasedDestination(url.timeRedirects);
                     if (timeDestination) {
-                        if (!isBot) {
+                        if (!burstCheck.isBurst) {
                             const matchedTimeRule = url.timeRedirects?.rules?.find(
                                 (r) => r.destination === timeDestination
                             );
@@ -2739,7 +2741,7 @@ export const redirectUrl = async (req, res, next) => {
                                 isPasswordUnlocked,
                                 ownerId: url.createdBy || null,
                                 destinationUrl: timeDestination,
-                                isBot: false,
+                                isBot: isKnownBot,
                             });
                         }
                         res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
@@ -2752,15 +2754,15 @@ export const redirectUrl = async (req, res, next) => {
         // Device-based redirect logic
         const { targetUrl, deviceMatchType } = getDeviceRedirectUrl(url, req.headers['user-agent']);
 
-        // Async Analytics Tracking with device match type - only for legitimate visitors
-        if (!isBot) {
+        // Async Analytics Tracking — record legitimate visits & non-burst bots (bots never consume user quota)
+        if (!burstCheck.isBurst) {
             trackVisit(url._id, req, {
                 deviceMatchType,
                 timeMatchType: null,
                 isPasswordUnlocked,
                 ownerId: url.createdBy || null,
                 destinationUrl: targetUrl,
-                isBot: false,
+                isBot: isKnownBot,
             });
         }
 

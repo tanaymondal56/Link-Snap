@@ -124,8 +124,29 @@ const formatLanguageEntries = (entries = []) => {
   });
 };
 
+const extractSafeGeoText = (val) => {
+  if (typeof val === 'string') {
+    const trimmed = val.trim();
+    return trimmed && trimmed !== '[object Object]' ? trimmed : null;
+  }
+  if (val && typeof val === 'object') {
+    return (
+      extractSafeGeoText(val.region) ||
+      extractSafeGeoText(val.city) ||
+      extractSafeGeoText(val.country) ||
+      extractSafeGeoText(val.name) ||
+      null
+    );
+  }
+  return null;
+};
+
 const formatGeoItemLabel = (entry, mode) => {
-  const raw = String(entry?._id ?? entry?.country ?? entry?.region ?? entry?.city ?? 'Unknown').trim();
+  const raw =
+    extractSafeGeoText(entry?._id) ||
+    extractSafeGeoText(entry?.region) ||
+    extractSafeGeoText(entry?.city) ||
+    extractSafeGeoText(entry?.country);
   if (!raw || raw === 'Unknown') return 'Unknown';
   if (mode === 'continent' && CONTINENT_NAMES[raw.toUpperCase()]) {
     return CONTINENT_NAMES[raw.toUpperCase()];
@@ -649,6 +670,9 @@ const AnalyticsPage = () => {
   const clicksByInAppBrowser = Array.isArray(analytics.clicksByInAppBrowser)
     ? analytics.clicksByInAppBrowser
     : [];
+  const clicksByProtocol = Array.isArray(analytics.clicksByProtocol)
+    ? analytics.clicksByProtocol
+    : [];
   const clicksByLanguage = formatLanguageEntries(analytics.clicksByLanguage);
   const clicksByBotCategory = Array.isArray(analytics.clicksByBotCategory)
     ? analytics.clicksByBotCategory
@@ -715,11 +739,11 @@ const AnalyticsPage = () => {
     },
     regions: {
       data: clicksByRegion,
-      empty: 'No region/state data recorded yet (omitted for Sec-GPC / DNT visitors).',
+      empty: 'Region & state details appear as new clicks arrive.',
     },
     cities: {
       data: clicksByCity,
-      empty: 'No city data recorded yet (omitted for Sec-GPC / DNT visitors).',
+      empty: 'City-level data appears as new clicks arrive.',
     },
     continents: {
       data: clicksByContinent,
@@ -727,7 +751,7 @@ const AnalyticsPage = () => {
     },
     timezones: {
       data: clicksByTimezone,
-      empty: 'No visitor timezone data recorded yet (omitted for Sec-GPC / DNT visitors).',
+      empty: 'Visitor timezone data appears as new clicks arrive.',
     },
   };
   const activeGeoMeta = GEO_TABS.find((t) => t.id === geoTab) || GEO_TABS[0];
@@ -739,11 +763,11 @@ const AnalyticsPage = () => {
     device: { data: clicksByDevice, empty: 'No device category data recorded yet.' },
     vendor: {
       data: clicksByDeviceVendor,
-      empty: 'No hardware brand data recorded yet (omitted for Sec-GPC / DNT visitors).',
+      empty: 'Device brand data appears as new clicks arrive.',
     },
     os: { data: clicksByOS, empty: 'No operating system data recorded yet.' },
     browser: { data: clicksByBrowser, empty: 'No browser data recorded yet.' },
-    language: { data: clicksByLanguage, empty: 'No visitor language data recorded yet.' },
+    language: { data: clicksByLanguage, empty: 'Language preferences appear as new clicks arrive.' },
   };
   const activeTech = techDataMap[techTab] || techDataMap.device;
 
@@ -795,8 +819,7 @@ const AnalyticsPage = () => {
             </h1>
             {isOverview && (
               <p className="text-sm text-gray-400">
-                Complete privacy-first click intelligence &amp; ready-made insights across all your
-                links
+                Privacy-friendly click analytics and automatic insights across all your links
               </p>
             )}
           </div>
@@ -991,7 +1014,7 @@ const AnalyticsPage = () => {
           refreshing ? 'opacity-75' : 'opacity-100'
         }`}
       >
-        {/* Always-Visible Executive Shell: KPI Grid + Zero-Math Instant Insights */}
+        {/* Always-Visible Executive Shell: KPI Grid + Smart Insights */}
         <AnalyticsKpiGrid
           summary={summary}
           isOverview={isOverview}
@@ -1147,7 +1170,7 @@ const AnalyticsPage = () => {
                     </div>
                     <div className="min-w-0">
                       <h3 className="text-base font-semibold text-white truncate">Top Countries</h3>
-                      <p className="text-xs text-gray-400">Coarse Cloudflare edge GeoIP</p>
+                      <p className="text-xs text-gray-400">Geographic breakdown by country</p>
                     </div>
                   </div>
                   <button
@@ -1184,7 +1207,7 @@ const AnalyticsPage = () => {
                       <h3 className="text-base font-semibold text-white truncate">
                         Devices &amp; Tech Snapshot
                       </h3>
-                      <p className="text-xs text-gray-400">Coarse device categories</p>
+                      <p className="text-xs text-gray-400">Breakdown by device type</p>
                     </div>
                   </div>
                   <button
@@ -1467,13 +1490,14 @@ const AnalyticsPage = () => {
               </Suspense>
             </div>
 
-            {/* Full Tech, Hardware Brands, In-App Browsers & Bot Intelligence Grid */}
+            {/* Full Tech, Hardware Brands, In-App Browsers, Connection Protocol & Bot Intelligence Grid */}
             <TechBotsSection
               clicksByDevice={clicksByDevice}
               clicksByDeviceVendor={clicksByDeviceVendor}
               clicksByOS={clicksByOS}
               clicksByBrowser={clicksByBrowser}
               clicksByInAppBrowser={clicksByInAppBrowser}
+              clicksByProtocol={clicksByProtocol}
               clicksByLanguage={clicksByLanguage}
               clicksByBotCategory={clicksByBotCategory}
               audience={insights?.audience || null}

@@ -49,7 +49,7 @@ export const trackEdgeClick = async (req, res) => {
                 { customAlias: shortCode }
             ],
             isActive: { $ne: false }
-        }).select('_id shortId').lean();
+        }).select('_id shortId createdBy originalUrl').lean();
 
         if (!url) {
             // URL not found - might be deleted or invalid
@@ -57,21 +57,34 @@ export const trackEdgeClick = async (req, res) => {
             return;
         }
 
-        // Create a mock request object for trackVisit compatibility
-        // Set realUserIP for proxy-aware extraction (matches strictProxyGate pattern)
+        // Create a mock request object preserving privacy-safe geo/client-hint/GPC headers
         const realIP = getUserIP(req);
         const mockReq = {
             headers: {
                 'user-agent': req.headers['user-agent'] || 'Unknown',
-                'referer': req.headers['referer'] || ''
+                'referer': req.headers['referer'] || '',
+                'accept-language': req.headers['accept-language'] || '',
+                'sec-ch-ua-platform': req.headers['sec-ch-ua-platform'] || '',
+                'sec-ch-ua-mobile': req.headers['sec-ch-ua-mobile'] || '',
+                'sec-gpc': req.headers['sec-gpc'] || '',
+                'dnt': req.headers['dnt'] || '',
+                'cf-ipcountry': req.headers['cf-ipcountry'] || '',
+                'cf-ipcity': req.headers['cf-ipcity'] || '',
+                'cf-region': req.headers['cf-region'] || '',
+                'cf-ipcontinent': req.headers['cf-ipcontinent'] || '',
+                'cf-timezone': req.headers['cf-timezone'] || '',
+                'cf-http-protocol': req.headers['cf-http-protocol'] || '',
             },
+            query: req.query || {},
             realUserIP: realIP  // Used by getUserIP() for analytics
         };
 
         // Track the visit using existing analytics service
         // This uses the buffered insert for efficiency
         await trackVisit(url._id, mockReq, {
-            deviceMatchType: 'edge_cached'  // Mark as edge-cached for analytics filtering
+            deviceMatchType: 'edge_cached',  // Mark as edge-cached for analytics filtering
+            ownerId: url.createdBy || null,
+            destinationUrl: url.originalUrl || null,
         });
 
         // console.log(`[EdgeAnalytics] Tracked click for ${shortCode}`);

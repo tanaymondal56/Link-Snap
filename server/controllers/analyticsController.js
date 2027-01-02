@@ -5,6 +5,7 @@ import logger from '../utils/logger.js';
 import { TIERS, getEffectiveTier } from '../services/subscriptionService.js';
 import { redisGet, redisSet, redisIncr } from '../config/redis.js';
 import { applyJitter, coalesceInflight } from '../services/cacheService.js';
+import { inferContinentFromCountry } from '../services/analyticsService.js';
 import zlib from 'node:zlib';
 import { promisify } from 'node:util';
 
@@ -373,32 +374,95 @@ export const formatActivityMatrix = (rows = []) => {
     return { cells, maxCount };
 };
 
+const extractSafeText = (value) => {
+    if (typeof value !== 'string') return null;
+    const trimmed = value.trim();
+    if (!trimmed || trimmed.toLowerCase() === 'unknown') return null;
+    return trimmed;
+};
+
 const formatClicksByCity = (rows = [], totalClicks = 0) => {
     if (!Array.isArray(rows)) return [];
-    return rows.map((r) => {
+    const formatted = [];
+    for (const r of rows) {
+        const rawCity = typeof r?._id === 'object' && r._id !== null ? r._id.city : r?._id;
+        const city = extractSafeText(rawCity);
+        if (!city) continue;
+        const rawCountry = typeof r?._id === 'object' && r._id !== null ? r._id.country : r?.country;
+        const country = extractSafeText(rawCountry) || 'Unspecified';
         const count = Number(r?.count) || 0;
-        return {
-            _id: r?._id?.city || r?._id || 'Unknown',
-            city: r?._id?.city || r?._id || 'Unknown',
-            country: r?._id?.country || 'Unknown',
+        if (count <= 0) continue;
+        formatted.push({
+            _id: city,
+            city,
+            country,
             count,
             share: calcShare(count, totalClicks),
-        };
-    });
+        });
+    }
+    return formatted;
 };
 
 const formatClicksByRegion = (rows = [], totalClicks = 0) => {
     if (!Array.isArray(rows)) return [];
-    return rows.map((r) => {
+    const formatted = [];
+    for (const r of rows) {
+        const rawRegion = typeof r?._id === 'object' && r._id !== null ? r._id.region : r?._id;
+        const region = extractSafeText(rawRegion);
+        if (!region) continue;
+        const rawCountry = typeof r?._id === 'object' && r._id !== null ? r._id.country : r?.country;
+        const country = extractSafeText(rawCountry) || 'Unspecified';
         const count = Number(r?.count) || 0;
-        return {
-            _id: r?._id?.region || r?._id || 'Unknown',
-            region: r?._id?.region || r?._id || 'Unknown',
-            country: r?._id?.country || 'Unknown',
+        if (count <= 0) continue;
+        formatted.push({
+            _id: region,
+            region,
+            country,
             count,
             share: calcShare(count, totalClicks),
-        };
-    });
+        });
+    }
+    return formatted;
+};
+
+const buildTimeOfDayBuckets = (clicksByHour = [], totalClicks = 0) => {
+    const buckets = [
+        { id: 'morning', label: 'Morning', range: '6 AM – 12 PM', count: 0 },
+        { id: 'afternoon', label: 'Afternoon', range: '12 PM – 6 PM', count: 0 },
+        { id: 'evening', label: 'Evening', range: '6 PM – 12 AM', count: 0 },
+        { id: 'night', label: 'Night', range: '12 AM – 6 AM', count: 0 },
+    ];
+    for (const row of clicksByHour) {
+        const h = Number(row?.hour);
+        const c = Number(row?.count) || 0;
+        if (h >= 6 && h < 12) buckets[0].count += c;
+        else if (h >= 12 && h < 18) buckets[1].count += c;
+        else if (h >= 18 && h < 24) buckets[2].count += c;
+        else if (h >= 0 && h < 6) buckets[3].count += c;
+    }
+    const denom = totalClicks > 0 ? totalClicks : buckets.reduce((s, b) => s + b.count, 0);
+    return buckets.map((b) => ({
+        ...b,
+        share: calcShare(b.count, denom),
+    }));
+};
+
+const inferContinentsFromCountries = (clicksByCountry = [], totalClicks = 0) => {
+    const map = new Map();
+    for (const row of clicksByCountry) {
+        const count = Number(row?.count) || 0;
+        if (count <= 0) continue;
+        const cont = inferContinentFromCountry(row?._id);
+        if (!cont) continue;
+        map.set(cont, (map.get(cont) || 0) + count);
+    }
+    return Array.from(map.entries())
+        .sort((a, b) => b[1] - a[1])
+        .map(([_id, count]) => ({
+            _id,
+            count,
+            share: calcShare(count, totalClicks),
+        }));
 };
 
 const formatUtmMatrix = (rows = [], totalClicks = 0) => {
@@ -470,7 +534,6 @@ export const buildAnalyticsInsights = ({
     const uniqueVisitors = Number(summary?.uniqueVisitors) || 0;
     const humanClicks = Number(summary?.humanClicks) || 0;
     const botClicks = Number(summary?.botClicks) || 0;
-    const privacyRestrictedClicks = Number(summary?.privacyRestrictedClicks) || 0;
     const growthPercent = summary?.growthPercent ?? null;
 
     // 1. Velocity & 30-day forecast
@@ -530,8 +593,17 @@ export const buildAnalyticsInsights = ({
     };
 
     // 2. Engagement & Bot Quality
-    const identifiableClicks = Math.max(0, totalClicks - privacyRestrictedClicks);
-    const repeatClicks = Math.max(0, identifiableClicks - uniqueVisitors);
+    const privacyRestrictedClicks = Number(summary?.privacyRestrictedClicks) || 0;
+    const rawHashedClicks = summary?.hashedClicks;
+    const hasExplicitHashedClicks = typeof rawHashedClicks === 'number' && !Number.isNaN(rawHashedClicks);
+    const hashedClicks = hasExplicitHashedClicks
+        ? rawHashedClicks
+        : (uniqueVisitors > 0 ? Math.max(uniqueVisitors, totalClicks - privacyRestrictedClicks) : 0);
+    const hasVisitorHashData = hashedClicks > 0 || uniqueVisitors > 0;
+    const identifiableClicks = hasVisitorHashData
+        ? Math.max(uniqueVisitors, hashedClicks)
+        : 0;
+    const repeatClicks = hasVisitorHashData ? Math.max(0, identifiableClicks - uniqueVisitors) : 0;
     const repeatRate = identifiableClicks > 0 ? round1((repeatClicks / identifiableClicks) * 100) : 0;
     const clicksPerVisitor = uniqueVisitors > 0 ? round2(identifiableClicks / uniqueVisitors) : 0;
     const uniqueRate = identifiableClicks > 0 ? round1((uniqueVisitors / identifiableClicks) * 100) : 0;
@@ -546,13 +618,35 @@ export const buildAnalyticsInsights = ({
         }
         : null;
 
+    // Composite Audience Quality Score (0-100): blends human share, unique reach, and active consistency
+    const qualityScore = totalClicks > 0
+        ? Math.min(
+            100,
+            Math.round(
+                humanRate * 0.6 +
+                (hasVisitorHashData ? Math.min(100, uniqueRate) * 0.25 : 20) +
+                Math.min(15, activeDaysCount * 3)
+            )
+        )
+        : 0;
+    const qualityLabel = qualityScore >= 85
+        ? 'Excellent'
+        : qualityScore >= 65
+            ? 'Strong'
+            : qualityScore >= 40
+                ? 'Growing'
+                : 'Early';
+
     const engagement = {
+        hasVisitorHashData,
         repeatClicks,
         repeatRate,
         clicksPerVisitor,
         uniqueRate,
         humanRate,
         botRate,
+        qualityScore,
+        qualityLabel,
         topBotCategory,
     };
 
@@ -612,6 +706,12 @@ export const buildAnalyticsInsights = ({
         ? round2((weekdayClicks / 5) / (weekendClicks / 2))
         : null;
 
+    const timeOfDay = buildTimeOfDayBuckets(clicksByHour, totalClicks);
+    const peakTimeOfDay = timeOfDay.reduce(
+        (best, cur) => (cur.count > (best?.count || 0) ? cur : best),
+        null
+    );
+
     const timing = {
         peakHour,
         peakDay,
@@ -619,6 +719,8 @@ export const buildAnalyticsInsights = ({
         weekdayShare,
         weekendShare,
         weekdayVsWeekendRatio,
+        timeOfDay,
+        peakTimeOfDay: peakTimeOfDay && peakTimeOfDay.count > 0 ? peakTimeOfDay : null,
     };
 
     // 4. Audience Snapshot
@@ -736,11 +838,13 @@ export const buildAnalyticsInsights = ({
         highlights.push({
             id: 'audience-quality',
             category: 'engagement',
-            title: 'Audience Quality',
-            metric: `${humanRate}% human · ${repeatRate}% repeat`,
-            detail: uniqueVisitors > 0
-                ? `${clicksPerVisitor} clicks per visitor (${uniqueVisitors.toLocaleString()} unique).${botClicks > 0 && topBotCategory ? ` Top bot: ${topBotCategory.category.replace('_', ' ')} (${topBotCategory.share}%).` : ''}`
-                : `${humanClicks.toLocaleString()} human clicks recorded with zero tracking cookies.`,
+            title: 'Traffic Quality',
+            metric: hasVisitorHashData
+                ? `${humanRate}% human · ${repeatRate}% repeat`
+                : `${humanRate}% human · ${qualityLabel}`,
+            detail: hasVisitorHashData && uniqueVisitors > 0
+                ? `${clicksPerVisitor} clicks per visitor (${uniqueVisitors.toLocaleString()} unique).${botClicks > 0 && topBotCategory ? ` Top automated source: ${topBotCategory.category.replace('_', ' ')} (${topBotCategory.share}%).` : ''}`
+                : `${humanClicks.toLocaleString()} verified human click${humanClicks === 1 ? '' : 's'} recorded cleanly without tracking cookies.`,
             tone: humanRate >= 85 ? 'emerald' : 'amber',
         });
 
@@ -847,11 +951,16 @@ const buildSharedFacetStages = (validTz) => ({
                 privacyRestrictedClicks: {
                     $sum: { $cond: [{ $eq: ['$privacyRestricted', true] }, 1, 0] },
                 },
+                hashedClicks: {
+                    $sum: {
+                        $cond: [{ $eq: [{ $type: '$visitorHash' }, 'string'] }, 1, 0],
+                    },
+                },
             },
         },
     ],
     uniqueVisitors: [
-        { $match: { visitorHash: { $ne: null } } },
+        { $match: { visitorHash: { $exists: true, $type: 'string', $ne: '' } } },
         { $group: { _id: '$visitorHash' } },
         { $count: 'count' },
     ],
@@ -860,7 +969,7 @@ const buildSharedFacetStages = (validTz) => ({
             $group: {
                 _id: {
                     date: { $dateToString: { format: '%Y-%m-%d', date: '$timestamp', timezone: validTz } },
-                    visitor: '$visitorHash',
+                    visitor: { $ifNull: ['$visitorHash', null] },
                 },
                 clicks: { $sum: 1 },
             },
@@ -870,7 +979,7 @@ const buildSharedFacetStages = (validTz) => ({
                 _id: '$_id.date',
                 count: { $sum: '$clicks' },
                 uniqueCount: {
-                    $sum: { $cond: [{ $ne: ['$_id.visitor', null] }, 1, 0] },
+                    $sum: { $cond: [{ $eq: [{ $type: '$_id.visitor' }, 'string'] }, 1, 0] },
                 },
             },
         },
@@ -906,7 +1015,7 @@ const buildSharedFacetStages = (validTz) => ({
         },
     ],
     clicksByContinent: [
-        { $match: { continent: { $nin: [null, '', 'Unknown'] } } },
+        { $match: { continent: { $exists: true, $type: 'string', $nin: ['', 'Unknown'] } } },
         { $group: { _id: '$continent', count: { $sum: 1 } } },
         { $sort: { count: -1 } },
         { $limit: 7 },
@@ -917,12 +1026,12 @@ const buildSharedFacetStages = (validTz) => ({
         { $limit: 15 },
     ],
     countriesReached: [
-        { $match: { country: { $nin: [null, '', 'Unknown'] } } },
+        { $match: { country: { $exists: true, $type: 'string', $nin: ['', 'Unknown'] } } },
         { $group: { _id: '$country' } },
         { $count: 'count' },
     ],
     clicksByRegion: [
-        { $match: { region: { $nin: [null, '', 'Unknown'] } } },
+        { $match: { region: { $exists: true, $type: 'string', $nin: ['', 'Unknown'] } } },
         {
             $group: {
                 _id: { region: '$region', country: { $ifNull: ['$country', 'Unknown'] } },
@@ -933,7 +1042,7 @@ const buildSharedFacetStages = (validTz) => ({
         { $limit: 15 },
     ],
     clicksByCity: [
-        { $match: { city: { $nin: [null, '', 'Unknown'] } } },
+        { $match: { city: { $exists: true, $type: 'string', $nin: ['', 'Unknown'] } } },
         {
             $group: {
                 _id: { city: '$city', country: { $ifNull: ['$country', 'Unknown'] } },
@@ -944,7 +1053,7 @@ const buildSharedFacetStages = (validTz) => ({
         { $limit: 15 },
     ],
     clicksByTimezone: [
-        { $match: { timezone: { $nin: [null, ''] } } },
+        { $match: { timezone: { $exists: true, $type: 'string', $ne: '' } } },
         { $group: { _id: '$timezone', count: { $sum: 1 } } },
         { $sort: { count: -1 } },
         { $limit: 12 },
@@ -955,7 +1064,7 @@ const buildSharedFacetStages = (validTz) => ({
         { $limit: 6 },
     ],
     clicksByDeviceVendor: [
-        { $match: { deviceVendor: { $nin: [null, ''] } } },
+        { $match: { deviceVendor: { $exists: true, $type: 'string', $ne: '' } } },
         { $group: { _id: '$deviceVendor', count: { $sum: 1 } } },
         { $sort: { count: -1 } },
         { $limit: 10 },
@@ -974,6 +1083,12 @@ const buildSharedFacetStages = (validTz) => ({
         { $group: { _id: { $ifNull: ['$inAppBrowser', 'standalone'] }, count: { $sum: 1 } } },
         { $sort: { count: -1 } },
         { $limit: 12 },
+    ],
+    clicksByProtocol: [
+        { $match: { httpProtocol: { $exists: true, $type: 'string', $ne: '' } } },
+        { $group: { _id: '$httpProtocol', count: { $sum: 1 } } },
+        { $sort: { count: -1 } },
+        { $limit: 5 },
     ],
     clicksByBotCategory: [
         { $match: { isBot: true } },
@@ -1026,42 +1141,42 @@ const buildSharedFacetStages = (validTz) => ({
         { $sort: { count: -1 } },
     ],
     clicksByDeviceMatch: [
-        { $match: { deviceMatchType: { $ne: null } } },
+        { $match: { deviceMatchType: { $exists: true, $type: 'string', $ne: '' } } },
         { $group: { _id: '$deviceMatchType', count: { $sum: 1 } } },
         { $sort: { count: -1 } },
     ],
     clicksByTimeMatch: [
-        { $match: { timeMatchType: { $nin: [null, ''] } } },
+        { $match: { timeMatchType: { $exists: true, $type: 'string', $ne: '' } } },
         { $group: { _id: '$timeMatchType', count: { $sum: 1 } } },
         { $sort: { count: -1 } },
         { $limit: 10 },
     ],
     clicksByUtmSource: [
-        { $match: { utmSource: { $nin: [null, ''] } } },
+        { $match: { utmSource: { $exists: true, $type: 'string', $ne: '' } } },
         { $group: { _id: '$utmSource', count: { $sum: 1 } } },
         { $sort: { count: -1 } },
         { $limit: 10 },
     ],
     clicksByUtmMedium: [
-        { $match: { utmMedium: { $nin: [null, ''] } } },
+        { $match: { utmMedium: { $exists: true, $type: 'string', $ne: '' } } },
         { $group: { _id: '$utmMedium', count: { $sum: 1 } } },
         { $sort: { count: -1 } },
         { $limit: 10 },
     ],
     clicksByUtmCampaign: [
-        { $match: { utmCampaign: { $nin: [null, ''] } } },
+        { $match: { utmCampaign: { $exists: true, $type: 'string', $ne: '' } } },
         { $group: { _id: '$utmCampaign', count: { $sum: 1 } } },
         { $sort: { count: -1 } },
         { $limit: 10 },
     ],
     clicksByUtmTerm: [
-        { $match: { utmTerm: { $nin: [null, ''] } } },
+        { $match: { utmTerm: { $exists: true, $type: 'string', $ne: '' } } },
         { $group: { _id: '$utmTerm', count: { $sum: 1 } } },
         { $sort: { count: -1 } },
         { $limit: 10 },
     ],
     clicksByUtmContent: [
-        { $match: { utmContent: { $nin: [null, ''] } } },
+        { $match: { utmContent: { $exists: true, $type: 'string', $ne: '' } } },
         { $group: { _id: '$utmContent', count: { $sum: 1 } } },
         { $sort: { count: -1 } },
         { $limit: 10 },
@@ -1070,9 +1185,9 @@ const buildSharedFacetStages = (validTz) => ({
         {
             $match: {
                 $or: [
-                    { utmSource: { $nin: [null, ''] } },
-                    { utmMedium: { $nin: [null, ''] } },
-                    { utmCampaign: { $nin: [null, ''] } },
+                    { utmSource: { $exists: true, $type: 'string', $ne: '' } },
+                    { utmMedium: { $exists: true, $type: 'string', $ne: '' } },
+                    { utmCampaign: { $exists: true, $type: 'string', $ne: '' } },
                 ],
             },
         },
@@ -1082,7 +1197,7 @@ const buildSharedFacetStages = (validTz) => ({
                     source: { $ifNull: ['$utmSource', null] },
                     medium: { $ifNull: ['$utmMedium', null] },
                     campaign: { $ifNull: ['$utmCampaign', null] },
-                    visitor: '$visitorHash',
+                    visitor: { $ifNull: ['$visitorHash', null] },
                 },
                 clicks: { $sum: 1 },
             },
@@ -1096,7 +1211,7 @@ const buildSharedFacetStages = (validTz) => ({
                 },
                 clicks: { $sum: '$clicks' },
                 uniqueVisitors: {
-                    $sum: { $cond: [{ $ne: ['$_id.visitor', null] }, 1, 0] },
+                    $sum: { $cond: [{ $eq: [{ $type: '$_id.visitor' }, 'string'] }, 1, 0] },
                 },
             },
         },
@@ -1104,7 +1219,7 @@ const buildSharedFacetStages = (validTz) => ({
         { $limit: 15 },
     ],
     clicksByLanguage: [
-        { $match: { language: { $nin: [null, ''] } } },
+        { $match: { language: { $exists: true, $type: 'string', $ne: '' } } },
         { $group: { _id: '$language', count: { $sum: 1 } } },
         { $sort: { count: -1 } },
         { $limit: 10 },
@@ -1117,35 +1232,43 @@ const buildSharedFacetStages = (validTz) => ({
 const hydrateSharedBreakdowns = (aggResult, totalClicks, botClicks) => {
     const rawCountries = aggResult?.clicksByCountry || aggResult?.clicksByLocation || [];
     const clicksByCountry = attachShares(rawCountries, totalClicks);
+    const explicitContinents = attachShares(aggResult?.clicksByContinent, totalClicks).filter(
+        (c) => extractSafeText(c._id)
+    );
+    const clicksByContinent =
+        explicitContinents.length > 0
+            ? explicitContinents
+            : inferContinentsFromCountries(clicksByCountry, totalClicks);
 
     return {
         clicksByDate: aggResult?.clicksByDate || [],
         clicksByHour: formatClicksByHour(aggResult?.clicksByHour, totalClicks),
         clicksByDayOfWeek: formatClicksByDayOfWeek(aggResult?.clicksByDayOfWeek, totalClicks),
         activityMatrix: formatActivityMatrix(aggResult?.activityMatrix),
-        clicksByContinent: attachShares(aggResult?.clicksByContinent, totalClicks),
+        clicksByContinent,
         clicksByCountry,
         clicksByRegion: formatClicksByRegion(aggResult?.clicksByRegion, totalClicks),
         clicksByCity: formatClicksByCity(aggResult?.clicksByCity, totalClicks),
-        clicksByTimezone: attachShares(aggResult?.clicksByTimezone, totalClicks),
+        clicksByTimezone: attachShares(aggResult?.clicksByTimezone, totalClicks).filter((t) => extractSafeText(t._id)),
         clicksByDevice: attachShares(aggResult?.clicksByDevice, totalClicks),
-        clicksByDeviceVendor: attachShares(aggResult?.clicksByDeviceVendor, totalClicks),
+        clicksByDeviceVendor: attachShares(aggResult?.clicksByDeviceVendor, totalClicks).filter((v) => extractSafeText(v._id)),
         clicksByOS: attachShares(aggResult?.clicksByOS, totalClicks),
         clicksByBrowser: attachShares(aggResult?.clicksByBrowser, totalClicks),
         clicksByInAppBrowser: attachShares(aggResult?.clicksByInAppBrowser, totalClicks),
+        clicksByProtocol: attachShares(aggResult?.clicksByProtocol, totalClicks).filter((p) => extractSafeText(p._id)),
         clicksByBotCategory: attachShares(aggResult?.clicksByBotCategory, botClicks),
         clicksByReferrer: attachShares(aggResult?.clicksByReferrer, totalClicks),
         clicksByChannel: attachShares(aggResult?.clicksByChannel, totalClicks),
         clicksByEntryType: attachShares(aggResult?.clicksByEntryType, totalClicks),
-        clicksByDeviceMatch: attachShares(aggResult?.clicksByDeviceMatch, totalClicks),
-        clicksByTimeMatch: attachShares(aggResult?.clicksByTimeMatch, totalClicks),
-        clicksByUtmSource: attachShares(aggResult?.clicksByUtmSource, totalClicks),
-        clicksByUtmMedium: attachShares(aggResult?.clicksByUtmMedium, totalClicks),
-        clicksByUtmCampaign: attachShares(aggResult?.clicksByUtmCampaign, totalClicks),
-        clicksByUtmTerm: attachShares(aggResult?.clicksByUtmTerm, totalClicks),
-        clicksByUtmContent: attachShares(aggResult?.clicksByUtmContent, totalClicks),
+        clicksByDeviceMatch: attachShares(aggResult?.clicksByDeviceMatch, totalClicks).filter((d) => extractSafeText(d._id)),
+        clicksByTimeMatch: attachShares(aggResult?.clicksByTimeMatch, totalClicks).filter((t) => extractSafeText(t._id)),
+        clicksByUtmSource: attachShares(aggResult?.clicksByUtmSource, totalClicks).filter((u) => extractSafeText(u._id)),
+        clicksByUtmMedium: attachShares(aggResult?.clicksByUtmMedium, totalClicks).filter((u) => extractSafeText(u._id)),
+        clicksByUtmCampaign: attachShares(aggResult?.clicksByUtmCampaign, totalClicks).filter((u) => extractSafeText(u._id)),
+        clicksByUtmTerm: attachShares(aggResult?.clicksByUtmTerm, totalClicks).filter((u) => extractSafeText(u._id)),
+        clicksByUtmContent: attachShares(aggResult?.clicksByUtmContent, totalClicks).filter((u) => extractSafeText(u._id)),
         utmMatrix: formatUtmMatrix(aggResult?.utmMatrix, totalClicks),
-        clicksByLanguage: attachShares(aggResult?.clicksByLanguage, totalClicks),
+        clicksByLanguage: attachShares(aggResult?.clicksByLanguage, totalClicks).filter((l) => extractSafeText(l._id)),
         countriesReached: Number(aggResult?.countriesReached?.[0]?.count) || 0,
     };
 };
@@ -1169,17 +1292,30 @@ const findAuthorizedUrl = async (shortId, req) => {
 /**
  * Build hybrid owner match condition covering BOTH new Analytics docs (indexed by ownerId)
  * and legacy Analytics docs without ownerId (indexed by urlId $in bounded userUrlIds).
+ * On Azure Cosmos DB for MongoDB API, querying `{ ownerId: null }` can miss documents where
+ * `ownerId` is undefined; when `isBoundedUrlList` is true, `{ urlId: { $in: urlIds } }`
+ * cleanly covers 100% of legacy & new docs using the `urlId_1_timestamp_-1` index.
  */
-const buildOverviewMatchConditions = ({ userId, urlIds, startDate, endDate, exclusiveEnd = false, excludeBots = false }) => {
+const buildOverviewMatchConditions = ({
+    userId,
+    urlIds,
+    isBoundedUrlList = true,
+    startDate,
+    endDate,
+    exclusiveEnd = false,
+    excludeBots = false,
+}) => {
     const ownerObjectId = mongoose.Types.ObjectId.isValid(userId)
         ? new mongoose.Types.ObjectId(String(userId))
         : userId;
-    const conditions = {
-        $or: [
-            { ownerId: ownerObjectId },
-            { ownerId: null, urlId: { $in: urlIds } },
-        ],
-    };
+    const conditions = isBoundedUrlList
+        ? { urlId: { $in: urlIds } }
+        : {
+            $or: [
+                { ownerId: ownerObjectId },
+                { urlId: { $in: urlIds } },
+            ],
+        };
 
     if (startDate || endDate) {
         conditions.timestamp = {};
@@ -1233,12 +1369,15 @@ export const getOverviewAnalytics = async (req, res) => {
         }
 
         const payload = await coalesceInflight(inflightOverview, cacheKey, async () => {
-            // 1. Fetch user's URLs (bounded for memory safety & $in cap)
+            // 1. Fetch user's URLs using the existing `createdBy_1_createdAt_-1` index
+            //    (single-field sort required for Azure Cosmos DB MongoDB API compatibility)
             const userUrls = await Url.find({ createdBy: userId })
-                .sort({ clicks: -1, createdAt: -1 })
+                .sort({ createdAt: -1 })
                 .limit(MAX_OVERVIEW_URLS)
                 .select('_id shortId customAlias title originalUrl clicks isActive expiresAt createdAt')
                 .lean();
+
+            const isBoundedUrlList = userUrls.length < MAX_OVERVIEW_URLS;
 
             let totalLinksCount = userUrls.length;
             let activeLinksCount = userUrls.filter(
@@ -1246,7 +1385,7 @@ export const getOverviewAnalytics = async (req, res) => {
             ).length;
             let zeroClickLinksCount = userUrls.filter((u) => !u.clicks || u.clicks === 0).length;
 
-            if (userUrls.length === MAX_OVERVIEW_URLS) {
+            if (!isBoundedUrlList) {
                 const [exactTotal, exactActive, exactZero] = await Promise.all([
                     Url.countDocuments({ createdBy: userId }),
                     Url.countDocuments({
@@ -1261,15 +1400,19 @@ export const getOverviewAnalytics = async (req, res) => {
                 zeroClickLinksCount = exactZero;
             }
 
-            const linksList = userUrls.slice(0, MAX_LINKS_LIST).map((u) => ({
-                _id: u._id,
-                shortId: u.shortId,
-                customAlias: u.customAlias || null,
-                title: u.title || null,
-                originalUrl: u.originalUrl,
-                clicks: Number(u.clicks) || 0,
-                isActive: u.isActive !== false,
-            }));
+            // Sort links by clicks desc (then recency) in memory for the switcher dropdown
+            const linksList = [...userUrls]
+                .sort((a, b) => (Number(b.clicks) || 0) - (Number(a.clicks) || 0))
+                .slice(0, MAX_LINKS_LIST)
+                .map((u) => ({
+                    _id: u._id,
+                    shortId: u.shortId,
+                    customAlias: u.customAlias || null,
+                    title: u.title || null,
+                    originalUrl: u.originalUrl,
+                    clicks: Number(u.clicks) || 0,
+                    isActive: u.isActive !== false,
+                }));
 
             const meta = {
                 tier,
@@ -1286,6 +1429,7 @@ export const getOverviewAnalytics = async (req, res) => {
                 const emptySummary = {
                     totalClicks: 0,
                     uniqueVisitors: 0,
+                    hashedClicks: 0,
                     humanClicks: 0,
                     botClicks: 0,
                     privacyRestrictedClicks: 0,
@@ -1325,6 +1469,7 @@ export const getOverviewAnalytics = async (req, res) => {
             const currentMatch = buildOverviewMatchConditions({
                 userId,
                 urlIds,
+                isBoundedUrlList,
                 startDate,
                 endDate,
                 excludeBots,
@@ -1347,7 +1492,10 @@ export const getOverviewAnalytics = async (req, res) => {
                         topLinks: [
                             {
                                 $group: {
-                                    _id: { urlId: '$urlId', visitor: '$visitorHash' },
+                                    _id: {
+                                        urlId: '$urlId',
+                                        visitor: { $ifNull: ['$visitorHash', null] },
+                                    },
                                     clicks: { $sum: 1 },
                                 },
                             },
@@ -1356,7 +1504,9 @@ export const getOverviewAnalytics = async (req, res) => {
                                     _id: '$_id.urlId',
                                     clicks: { $sum: '$clicks' },
                                     uniqueVisitors: {
-                                        $sum: { $cond: [{ $ne: ['$_id.visitor', null] }, 1, 0] },
+                                        $sum: {
+                                            $cond: [{ $eq: [{ $type: '$_id.visitor' }, 'string'] }, 1, 0],
+                                        },
                                     },
                                 },
                             },
@@ -1373,6 +1523,7 @@ export const getOverviewAnalytics = async (req, res) => {
                         $match: buildOverviewMatchConditions({
                             userId,
                             urlIds,
+                            isBoundedUrlList,
                             startDate: prevWindow.startDate,
                             endDate: prevWindow.endDate,
                             exclusiveEnd: true,
@@ -1394,6 +1545,7 @@ export const getOverviewAnalytics = async (req, res) => {
             const humanClicks = Number(counts.humanClicks) || 0;
             const botClicks = Number(counts.botClicks) || 0;
             const privacyRestrictedClicks = Number(counts.privacyRestrictedClicks) || 0;
+            const hashedClicks = Number(counts.hashedClicks) || 0;
             const uniqueVisitors = Number(aggResult?.uniqueVisitors?.[0]?.count) || 0;
             const previousPeriodClicks = prevWindow ? (Number(prevResult?.[0]?.count) || 0) : null;
             const growthPercent = computeGrowthPercent(totalClicks, previousPeriodClicks);
@@ -1422,6 +1574,7 @@ export const getOverviewAnalytics = async (req, res) => {
             const summary = {
                 totalClicks,
                 uniqueVisitors,
+                hashedClicks,
                 humanClicks,
                 botClicks,
                 privacyRestrictedClicks,
@@ -1462,6 +1615,7 @@ export const getOverviewAnalytics = async (req, res) => {
                 clicksByOS: shared.clicksByOS,
                 clicksByBrowser: shared.clicksByBrowser,
                 clicksByInAppBrowser: shared.clicksByInAppBrowser,
+                clicksByProtocol: shared.clicksByProtocol,
                 clicksByBotCategory: shared.clicksByBotCategory,
                 clicksByReferrer: shared.clicksByReferrer,
                 clicksByChannel: shared.clicksByChannel,
@@ -1511,10 +1665,12 @@ export const exportOverviewAnalyticsCsv = async (req, res) => {
         const excludeBots = req.query.excludeBots === 'true';
 
         const userUrls = await Url.find({ createdBy: userId })
-            .sort({ clicks: -1, createdAt: -1 })
+            .sort({ createdAt: -1 })
             .limit(MAX_OVERVIEW_URLS)
             .select('_id shortId customAlias title')
             .lean();
+
+        const isBoundedUrlList = userUrls.length < MAX_OVERVIEW_URLS;
 
         const headers = [
             'Timestamp',
@@ -1531,6 +1687,7 @@ export const exportOverviewAnalyticsCsv = async (req, res) => {
             'Browser',
             'In-App Browser',
             'OS',
+            'HTTP Protocol',
             'Language',
             'Channel',
             'Entry Type',
@@ -1555,6 +1712,7 @@ export const exportOverviewAnalyticsCsv = async (req, res) => {
             const conditions = buildOverviewMatchConditions({
                 userId,
                 urlIds,
+                isBoundedUrlList,
                 startDate,
                 endDate,
                 excludeBots,
@@ -1563,7 +1721,7 @@ export const exportOverviewAnalyticsCsv = async (req, res) => {
             const visits = await Analytics.find(conditions)
                 .sort({ timestamp: -1 })
                 .limit(CSV_EXPORT_MAX_ROWS)
-                .select('urlId timestamp continent country region city timezone device deviceVendor browser inAppBrowser os language channel entryType referrer utmSource utmMedium utmCampaign utmTerm utmContent deviceMatchType timeMatchType isBot botCategory privacyRestricted')
+                .select('urlId timestamp continent country region city timezone device deviceVendor browser inAppBrowser os httpProtocol language channel entryType referrer utmSource utmMedium utmCampaign utmTerm utmContent deviceMatchType timeMatchType isBot botCategory privacyRestricted')
                 .lean();
 
             rows = visits.map((v) => {
@@ -1583,6 +1741,7 @@ export const exportOverviewAnalyticsCsv = async (req, res) => {
                     safeCsvCell(v.browser || 'Unknown'),
                     safeCsvCell(v.inAppBrowser || 'standalone'),
                     safeCsvCell(v.os || 'Unknown'),
+                    safeCsvCell(v.httpProtocol || ''),
                     safeCsvCell(v.language || ''),
                     safeCsvCell(v.channel || 'direct'),
                     safeCsvCell(v.entryType || 'redirect'),
@@ -1724,6 +1883,7 @@ export const getUrlAnalytics = async (req, res) => {
                                     os: { $ifNull: ['$os', 'Unknown'] },
                                     browser: { $ifNull: ['$browser', 'Unknown'] },
                                     inAppBrowser: { $ifNull: ['$inAppBrowser', 'standalone'] },
+                                    httpProtocol: { $ifNull: ['$httpProtocol', null] },
                                     language: { $ifNull: ['$language', null] },
                                     channel: { $ifNull: ['$channel', 'direct'] },
                                     referrer: { $ifNull: ['$referrer', 'direct'] },
@@ -1762,6 +1922,7 @@ export const getUrlAnalytics = async (req, res) => {
             const humanClicks = Number(counts.humanClicks) || 0;
             const botClicks = Number(counts.botClicks) || 0;
             const privacyRestrictedClicks = Number(counts.privacyRestrictedClicks) || 0;
+            const hashedClicks = Number(counts.hashedClicks) || 0;
             const uniqueVisitors = Number(aggregationResult?.uniqueVisitors?.[0]?.count) || 0;
             const previousPeriodClicks = prevWindow ? (Number(prevResult?.[0]?.count) || 0) : null;
             const growthPercent = computeGrowthPercent(totalClicks, previousPeriodClicks);
@@ -1769,6 +1930,7 @@ export const getUrlAnalytics = async (req, res) => {
             const summary = {
                 totalClicks,
                 uniqueVisitors,
+                hashedClicks,
                 humanClicks,
                 botClicks,
                 privacyRestrictedClicks,
@@ -1806,6 +1968,7 @@ export const getUrlAnalytics = async (req, res) => {
                 clicksByOS: shared.clicksByOS,
                 clicksByBrowser: shared.clicksByBrowser,
                 clicksByInAppBrowser: shared.clicksByInAppBrowser,
+                clicksByProtocol: shared.clicksByProtocol,
                 clicksByBotCategory: shared.clicksByBotCategory,
                 clicksByDeviceMatch: shared.clicksByDeviceMatch,
                 clicksByTimeMatch: shared.clicksByTimeMatch,
@@ -1874,7 +2037,7 @@ export const exportUrlAnalyticsCsv = async (req, res) => {
         const visits = await Analytics.find(conditions)
             .sort({ timestamp: -1 })
             .limit(CSV_EXPORT_MAX_ROWS)
-            .select('timestamp continent country region city timezone device deviceVendor browser inAppBrowser os language channel entryType referrer utmSource utmMedium utmCampaign utmTerm utmContent deviceMatchType timeMatchType isBot botCategory privacyRestricted')
+            .select('timestamp continent country region city timezone device deviceVendor browser inAppBrowser os httpProtocol language channel entryType referrer utmSource utmMedium utmCampaign utmTerm utmContent deviceMatchType timeMatchType isBot botCategory privacyRestricted')
             .lean();
 
         const headers = [
@@ -1889,6 +2052,7 @@ export const exportUrlAnalyticsCsv = async (req, res) => {
             'Browser',
             'In-App Browser',
             'OS',
+            'HTTP Protocol',
             'Language',
             'Channel',
             'Entry Type',
@@ -1916,6 +2080,7 @@ export const exportUrlAnalyticsCsv = async (req, res) => {
             safeCsvCell(v.browser || 'Unknown'),
             safeCsvCell(v.inAppBrowser || 'standalone'),
             safeCsvCell(v.os || 'Unknown'),
+            safeCsvCell(v.httpProtocol || ''),
             safeCsvCell(v.language || ''),
             safeCsvCell(v.channel || 'direct'),
             safeCsvCell(v.entryType || 'redirect'),

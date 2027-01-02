@@ -38,6 +38,13 @@ export const ENTRY_TYPE_VALUES = [
     'qr',
 ];
 
+export const HTTP_PROTOCOL_VALUES = [
+    'HTTP/3',
+    'HTTP/2',
+    'HTTP/1.1',
+    null,
+];
+
 const analyticsSchema = new mongoose.Schema({
     urlId: {
         type: mongoose.Schema.Types.ObjectId,
@@ -181,6 +188,12 @@ const analyticsSchema = new mongoose.Schema({
         type: String,
         default: null,
         maxlength: 100,
+    },
+    // Coarse network transport protocol from Cloudflare edge (non-PII)
+    httpProtocol: {
+        type: String,
+        enum: HTTP_PROTOCOL_VALUES,
+        default: null,
     },
     // Whether the visitor matched bot detection heuristics + coarse bot category
     isBot: {

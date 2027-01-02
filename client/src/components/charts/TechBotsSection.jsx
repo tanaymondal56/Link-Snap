@@ -12,7 +12,22 @@ import {
   Share2,
   Activity,
   Terminal,
+  Zap,
 } from 'lucide-react';
+
+const PROTOCOL_LABELS = {
+  'HTTP/3': 'HTTP/3 (QUIC)',
+  'HTTP/2': 'HTTP/2',
+  'HTTP/1.1': 'HTTP/1.1',
+};
+
+const extractSafeLabel = (val) => {
+  if (typeof val === 'string') {
+    const trimmed = val.trim();
+    return trimmed && trimmed !== '[object Object]' ? trimmed : null;
+  }
+  return null;
+};
 
 const IN_APP_META = {
   instagram: { label: 'Instagram', color: 'from-pink-500 to-rose-500' },
@@ -72,7 +87,7 @@ const ShareBarList = ({
   return (
     <div className="space-y-3">
       {list.slice(0, 8).map((entry, idx) => {
-        const raw = entry._id ?? entry.name ?? 'Unknown';
+        const raw = extractSafeLabel(entry?._id) || extractSafeLabel(entry?.name) || 'Unknown';
         const label = labelFormatter ? labelFormatter(raw) : raw || 'Unknown';
         const count = Number(entry.count || 0);
         const share =
@@ -111,6 +126,7 @@ const TechBotsSection = ({
   clicksByOS = [],
   clicksByBrowser = [],
   clicksByInAppBrowser = [],
+  clicksByProtocol = [],
   clicksByLanguage = [],
   clicksByBotCategory = [],
   audience = null,
@@ -212,21 +228,21 @@ const TechBotsSection = ({
               </div>
               <div className="min-w-0">
                 <h3 className="text-base font-semibold text-white truncate">Hardware Brands</h3>
-                <p className="text-xs text-gray-400">Coarse vendor only (never device models)</p>
+                <p className="text-xs text-gray-400">Top device manufacturers (anonymous)</p>
               </div>
             </div>
             <span
-              title="Omitted when visitors send Sec-GPC or DNT"
+              title="Automatically omitted when visitors enable browser privacy signals (Sec-GPC / DNT)"
               className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-medium bg-emerald-500/10 border border-emerald-500/20 text-emerald-300 shrink-0"
             >
               <ShieldCheck size={11} aria-hidden="true" />
-              GPC-Safe
+              Privacy-Safe
             </span>
           </div>
 
           <ShareBarList
             items={clicksByDeviceVendor}
-            emptyText="No hardware brand data recorded yet (also omitted for Sec-GPC / DNT visitors)."
+            emptyText="Device brand data appears as new clicks arrive."
             gradient="from-cyan-500 to-blue-500"
           />
         </div>
@@ -243,14 +259,14 @@ const TechBotsSection = ({
             <div className="min-w-0">
               <h3 className="text-base font-semibold text-white truncate">In-App Browsers</h3>
               <p className="text-xs text-gray-400">
-                Social &amp; messaging WebViews vs standalone browsers
+                Links opened inside social &amp; messaging apps vs standard browsers
               </p>
             </div>
           </div>
 
           <ShareBarList
             items={clicksByInAppBrowser}
-            emptyText="No in-app browser signals recorded for this period yet."
+            emptyText="In-app browser activity appears when links open inside social or messaging apps."
             labelFormatter={(key) => IN_APP_META[String(key).toLowerCase()]?.label || key}
             gradient={(key) =>
               IN_APP_META[String(key).toLowerCase()]?.color || 'from-indigo-500 to-purple-500'
@@ -259,8 +275,8 @@ const TechBotsSection = ({
         </div>
       </div>
 
-      {/* OS, Browsers, Languages */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-6 min-w-0">
+      {/* OS, Browsers, Languages & Connection Protocol */}
+      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-5 min-w-0">
         <div
           className="p-5 rounded-2xl min-w-0 space-y-4"
           style={{ backgroundColor: 'var(--glass-bg)', border: '1px solid var(--glass-border)' }}
@@ -301,8 +317,24 @@ const TechBotsSection = ({
           </div>
           <ShareBarList
             items={clicksByLanguage}
-            emptyText="No language data recorded yet."
+            emptyText="Language preferences appear as new clicks arrive."
             gradient="from-emerald-500 to-teal-400"
+          />
+        </div>
+
+        <div
+          className="p-5 rounded-2xl min-w-0 space-y-4"
+          style={{ backgroundColor: 'var(--glass-bg)', border: '1px solid var(--glass-border)' }}
+        >
+          <div className="flex items-center gap-2 text-sm font-semibold text-white">
+            <Zap size={15} className="text-amber-400 shrink-0" aria-hidden="true" />
+            <span>Connection Protocol</span>
+          </div>
+          <ShareBarList
+            items={clicksByProtocol}
+            emptyText="HTTP/3 & HTTP/2 stats appear as new clicks arrive."
+            labelFormatter={(key) => PROTOCOL_LABELS[key] || key}
+            gradient="from-amber-400 to-orange-500"
           />
         </div>
       </div>

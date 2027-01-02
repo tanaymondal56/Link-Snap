@@ -39,6 +39,14 @@ const CustomTooltip = ({ active, payload, total }) => {
   );
 };
 
+const extractSafeLabel = (val) => {
+  if (typeof val === 'string') {
+    const trimmed = val.trim();
+    return trimmed && trimmed !== '[object Object]' ? trimmed : null;
+  }
+  return null;
+};
+
 const DeviceChart = ({
   data = [],
   emptyMessage = 'No data available yet',
@@ -50,7 +58,7 @@ const DeviceChart = ({
   const normalized = Array.isArray(data)
     ? data
         .map((entry) => ({
-          name: entry._id || entry.name || 'Unknown',
+          name: extractSafeLabel(entry?._id) || extractSafeLabel(entry?.name) || 'Unknown',
           count: Number(entry.count || 0),
           share: typeof entry.share === 'number' ? entry.share : undefined,
         }))

@@ -182,6 +182,7 @@ export async function onRequest(context) {
   if (cf.region) headers.set('cf-region', cf.region);
   if (cf.continent) headers.set('cf-ipcontinent', cf.continent);
   if (cf.timezone) headers.set('cf-timezone', cf.timezone);
+  if (cf.httpProtocol) headers.set('cf-http-protocol', cf.httpProtocol);
   const cfRay = request.headers.get('cf-ray');
   if (cfRay) headers.set('cf-ray', cfRay);
 

@@ -1202,8 +1202,22 @@ const verifyLinkPassword = async (req, res, next) => {
             if (owner && (owner.role === 'admin' || owner.role === 'master_admin' || hasFeature(owner, 'time_redirects'))) {
                 const timeDestination = getTimeBasedDestination(url.timeRedirects);
                 if (timeDestination) {
+                    const matchedTimeRule = url.timeRedirects?.rules?.find(
+                        (r) => r.destination === timeDestination
+                    );
+                    const timeMatchType = matchedTimeRule?.label?.trim()
+                        || (matchedTimeRule?.startTime && matchedTimeRule?.endTime
+                            ? `${matchedTimeRule.startTime}-${matchedTimeRule.endTime}`
+                            : 'time_window');
                     finalTargetUrl = timeDestination;
-                    trackVisit(url._id, req, { deviceMatchType: 'time_redirect' });
+                    trackVisit(url._id, req, {
+                        deviceMatchType: 'time_redirect',
+                        timeMatchType,
+                        isPasswordUnlocked: true,
+                        ownerId: url.createdBy || null,
+                        destinationUrl: timeDestination,
+                        isBot: false,
+                    });
                 }
             }
         }
@@ -1212,7 +1226,14 @@ const verifyLinkPassword = async (req, res, next) => {
         if (!finalTargetUrl) {
             const { targetUrl, deviceMatchType } = getDeviceRedirectUrl(url, req.headers['user-agent']);
             finalTargetUrl = targetUrl;
-            trackVisit(url._id, req, { deviceMatchType });
+            trackVisit(url._id, req, {
+                deviceMatchType,
+                timeMatchType: null,
+                isPasswordUnlocked: true,
+                ownerId: url.createdBy || null,
+                destinationUrl: targetUrl,
+                isBot: false,
+            });
         }
 
         // Return the final URL (time-based, device-specific, or original)

@@ -6,11 +6,15 @@ import Analytics, { ANALYTICS_MAX_TTL_DAYS, ANALYTICS_MAX_TTL_SECONDS } from '..
 import Url from '../models/Url.js';
 import analyticsRoutes from '../routes/analyticsRoutes.js';
 import { onRequest as shortIdEdgeOnRequest } from '../../client/functions/[[shortId]].js';
+import { onRequest as apiBffOnRequest } from '../../client/functions/api/[[path]].js';
 import {
     isPrivacyRestrictedRequest,
     computeVisitorHash,
     extractPrimaryLanguage,
     resolveContinentName,
+    inferContinentFromCountry,
+    normalizeHttpProtocol,
+    parseClientHintPlatform,
     detectInAppBrowser,
     classifyBotCategory,
     detectEntryType,
@@ -653,14 +657,15 @@ describe('Overview & Enhanced Link Analytics endpoints', () => {
         const link1Id = new mongoose.Types.ObjectId();
         const link2Id = new mongoose.Types.ObjectId();
 
+        let capturedSort = null;
         Url.find = () => ({
-            sort() { return this; },
+            sort(s) { capturedSort = s; return this; },
             limit() { return this; },
             select() { return this; },
             async lean() {
                 return [
-                    { _id: link1Id, shortId: 'lnk1', customAlias: 'brand', title: 'Brand Home', originalUrl: 'https://brand.test', clicks: 80, isActive: true },
                     { _id: link2Id, shortId: 'lnk2', customAlias: null, title: null, originalUrl: 'https://docs.test', clicks: 0, isActive: false },
+                    { _id: link1Id, shortId: 'lnk1', customAlias: 'brand', title: 'Brand Home', originalUrl: 'https://brand.test', clicks: 80, isActive: true },
                 ];
             },
         });
@@ -672,7 +677,7 @@ describe('Overview & Enhanced Link Analytics endpoints', () => {
                 return [{ count: 50 }];
             }
             return [{
-                summaryCounts: [{ totalClicks: 100, humanClicks: 95, botClicks: 5, privacyRestrictedClicks: 10 }],
+                summaryCounts: [{ totalClicks: 100, hashedClicks: 100, humanClicks: 95, botClicks: 5, privacyRestrictedClicks: 10 }],
                 uniqueVisitors: [{ count: 64 }],
                 clicksByDate: [{ _id: '2027-01-01', count: 100, uniqueCount: 64 }],
                 clicksByHour: [{ _id: 10, count: 40 }],
@@ -690,6 +695,7 @@ describe('Overview & Enhanced Link Analytics endpoints', () => {
                 clicksByOS: [{ _id: 'iOS', count: 40 }],
                 clicksByBrowser: [{ _id: 'Safari', count: 40 }],
                 clicksByInAppBrowser: [{ _id: 'instagram', count: 30 }, { _id: 'standalone', count: 70 }],
+                clicksByProtocol: [{ _id: 'HTTP/3', count: 75 }, { _id: 'HTTP/2', count: 25 }],
                 clicksByBotCategory: [{ _id: 'social_preview', count: 4 }, { _id: 'search_crawler', count: 1 }],
                 clicksByReferrer: [{ _id: 't.co', count: 30 }],
                 clicksByChannel: [{ _id: 'social', count: 30 }],
@@ -717,11 +723,12 @@ describe('Overview & Enhanced Link Analytics endpoints', () => {
         );
 
         assert.equal(res.statusCode, 200);
-        // Verify hybrid match covers both new ownerId docs and legacy docs without ownerId
+        // Verify Cosmos DB-safe single-field sort on createdAt and bounded urlId $in match
+        assert.deepEqual(capturedSort, { createdAt: -1 });
+        assert.equal(res.body.linksList[0].shortId, 'lnk1', 'linksList must still be sorted by clicks desc in memory');
         const matchStage = capturedPipelines[0][0].$match;
-        assert.equal(matchStage.$or.length, 2);
-        assert.deepEqual(matchStage.$or[0], { ownerId: userId });
-        assert.deepEqual(matchStage.$or[1], { ownerId: null, urlId: { $in: [link1Id, link2Id] } });
+        assert.deepEqual(matchStage.urlId, { $in: [link2Id, link1Id] });
+        assert.deepEqual(res.body.clicksByProtocol[0], { _id: 'HTTP/3', count: 75, share: 75 });
 
         // Summary & pre-computed shares verification
         assert.equal(res.body.summary.totalClicks, 100);
@@ -1065,5 +1072,169 @@ describe('Overview & Enhanced Link Analytics endpoints', () => {
         assert.equal(res.body.meta.tz, 'UTC');
         assert.equal(res.body.summary.totalClicks, 2);
         assert.ok(aggCalls >= 2, 'expected retry with UTC after Location40485');
+    });
+
+    it('handles Cosmos DB null/object region rows without [object Object], infers continents & handles legacy unhashed clicks cleanly', async () => {
+        const userId = new mongoose.Types.ObjectId();
+        const urlId = new mongoose.Types.ObjectId();
+
+        Url.find = () => ({
+            sort() { return this; },
+            limit() { return this; },
+            select() { return this; },
+            async lean() {
+                return [{ _id: urlId, shortId: 'leg1', originalUrl: 'https://example.com', clicks: 5, isActive: true }];
+            },
+        });
+
+        Analytics.aggregate = async (pipeline) => {
+            if (pipeline.some((s) => s.$count)) {
+                return [{ count: 0 }];
+            }
+            // Verify Cosmos DB-safe $exists + $type string guard on optional region facet
+            const facet = pipeline.find((s) => s.$facet)?.$facet;
+            assert.equal(facet.clicksByRegion[0].$match.region.$exists, true);
+            assert.equal(facet.clicksByRegion[0].$match.region.$type, 'string');
+
+            return [{
+                summaryCounts: [{ totalClicks: 5, hashedClicks: 0, humanClicks: 5, botClicks: 0, privacyRestrictedClicks: 0 }],
+                uniqueVisitors: [],
+                clicksByDate: [{ _id: '2026-12-29', count: 5, uniqueCount: 0 }],
+                clicksByHour: [{ _id: 21, count: 5 }],
+                clicksByDayOfWeek: [{ _id: 3, count: 5 }],
+                activityMatrix: [{ _id: { day: 3, hour: 21 }, count: 5 }],
+                topLinks: [{ _id: urlId, clicks: 5, uniqueVisitors: 0 }],
+                clicksByContinent: [],
+                clicksByCountry: [{ _id: 'India', count: 5 }],
+                countriesReached: [{ count: 1 }],
+                // Simulate Cosmos DB returning null region object
+                clicksByRegion: [{ _id: { region: null, country: 'India' }, count: 5 }],
+                clicksByCity: [{ _id: { city: 'Kolkata', country: 'India' }, count: 5 }],
+            }];
+        };
+
+        const res = createMockRes();
+        await getOverviewAnalytics(
+            {
+                query: { tz: 'Asia/Kolkata', range: 'all' },
+                headers: {},
+                user: { _id: userId, role: 'user', subscription: { tier: 'pro', status: 'active' } },
+            },
+            res
+        );
+
+        assert.equal(res.statusCode, 200);
+        // Null region object must be filtered out completely (zero [object Object])
+        assert.deepEqual(res.body.clicksByRegion, []);
+        // Continent auto-inferred from India -> Asia
+        assert.deepEqual(res.body.clicksByContinent, [{ _id: 'Asia', count: 5, share: 100 }]);
+        // Legacy unhashed clicks do NOT produce bogus 100% repeat rate
+        assert.equal(res.body.insights.engagement.hasVisitorHashData, false);
+        assert.equal(res.body.insights.engagement.repeatRate, 0);
+        assert.ok(res.body.insights.engagement.qualityScore >= 80);
+        // Time-of-day buckets populated
+        assert.equal(res.body.insights.timing.peakTimeOfDay.id, 'evening');
+        assert.equal(res.body.insights.timing.peakTimeOfDay.share, 100);
+    });
+
+    it('enriches privacy-safe signals: continent fallback, HTTP protocol, Client Hints OS & Apple vendor inference', () => {
+        assert.equal(inferContinentFromCountry('India'), 'Asia');
+        assert.equal(inferContinentFromCountry('United States'), 'North America');
+        assert.equal(inferContinentFromCountry('Unknown'), null);
+
+        assert.equal(normalizeHttpProtocol('HTTP/3'), 'HTTP/3');
+        assert.equal(normalizeHttpProtocol('h2'), 'HTTP/2');
+        assert.equal(normalizeHttpProtocol('HTTP/1.1'), 'HTTP/1.1');
+        assert.equal(normalizeHttpProtocol('invalid'), null);
+
+        assert.equal(parseClientHintPlatform('"macOS"'), 'macOS');
+        assert.equal(parseClientHintPlatform('"Windows"'), 'Windows');
+
+        const urlId = new mongoose.Types.ObjectId();
+        const doc = buildAnalyticsRecord(
+            urlId,
+            {
+                headers: {
+                    'user-agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Safari/605.1.15',
+                    'cf-ipcountry': 'IN',
+                    'cf-http-protocol': 'HTTP/3',
+                    'sec-ch-ua-platform': '"macOS"',
+                },
+                query: {},
+                realUserIP: '203.0.113.5',
+            },
+            { isBot: false }
+        );
+        assert.equal(doc.continent, 'Asia');
+        assert.equal(doc.os, 'macOS');
+        assert.equal(doc.deviceVendor, 'Apple');
+        assert.equal(doc.httpProtocol, 'HTTP/3');
+
+        // Sec-GPC still omits deviceVendor
+        const gpcDoc = buildAnalyticsRecord(
+            urlId,
+            {
+                headers: {
+                    'user-agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Safari/605.1.15',
+                    'cf-ipcountry': 'IN',
+                    'cf-http-protocol': 'HTTP/3',
+                    'sec-gpc': '1',
+                },
+                query: {},
+                realUserIP: '203.0.113.5',
+            },
+            { isBot: false }
+        );
+        assert.equal(gpcDoc.deviceVendor, null);
+        assert.equal(gpcDoc.httpProtocol, 'HTTP/3');
+    });
+
+    it('client/functions/api/[[path]].js forwards cf.region, cf.continent, cf.timezone & cf.httpProtocol', async () => {
+        let forwardedHeaders = null;
+        const originalFetch = globalThis.fetch;
+        globalThis.fetch = async (req) => {
+            forwardedHeaders = req.headers;
+            return new Response(JSON.stringify({ ok: true }), {
+                status: 200,
+                headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
+            });
+        };
+
+        try {
+            const req = new Request('https://beta.lksnp.qzz.io/api/url/abc/verify', {
+                method: 'POST',
+                headers: { 'cf-connecting-ip': '203.0.113.9' },
+            });
+            Object.defineProperty(req, 'cf', {
+                value: {
+                    country: 'IN',
+                    city: 'Kolkata',
+                    region: 'West Bengal',
+                    continent: 'AS',
+                    timezone: 'Asia/Kolkata',
+                    httpProtocol: 'HTTP/3',
+                },
+            });
+
+            const res = await apiBffOnRequest({
+                request: req,
+                env: {
+                    API_BASE_URL: 'https://api-beta.lksnp.qzz.io',
+                    CF_CLIENT_ID: 'id',
+                    CF_CLIENT_SECRET: 'secret',
+                },
+                waitUntil: () => {},
+            });
+
+            assert.equal(res.status, 200);
+            assert.equal(forwardedHeaders.get('cf-ipcountry'), 'IN');
+            assert.equal(forwardedHeaders.get('cf-ipcity'), 'Kolkata');
+            assert.equal(forwardedHeaders.get('cf-region'), 'West Bengal');
+            assert.equal(forwardedHeaders.get('cf-ipcontinent'), 'AS');
+            assert.equal(forwardedHeaders.get('cf-timezone'), 'Asia/Kolkata');
+            assert.equal(forwardedHeaders.get('cf-http-protocol'), 'HTTP/3');
+        } finally {
+            globalThis.fetch = originalFetch;
+        }
     });
 });

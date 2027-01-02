@@ -49,6 +49,8 @@ const AnalyticsKpiGrid = ({
 }) => {
   const totalClicks = Number(summary.totalClicks ?? (url?.clicks || 0));
   const uniqueVisitors = Number(summary.uniqueVisitors ?? 0);
+  const hashedClicks = Number(summary.hashedClicks ?? 0);
+  const hasVisitorHashData = hashedClicks > 0 || uniqueVisitors > 0;
   const humanClicks = Number(summary.humanClicks ?? totalClicks);
   const botClicks = Number(summary.botClicks ?? 0);
   const privacyRestrictedClicks = Number(summary.privacyRestrictedClicks ?? 0);
@@ -60,13 +62,14 @@ const AnalyticsKpiGrid = ({
 
   const totalTraffic = humanClicks + botClicks;
   const humanPct = totalTraffic > 0 ? Math.round((humanClicks / totalTraffic) * 100) : 100;
-  const uniqueRatio = totalClicks > 0 ? Math.round((uniqueVisitors / totalClicks) * 100) : 0;
+  const uniqueBase = hashedClicks > 0 ? hashedClicks : totalClicks;
+  const uniqueRatio = uniqueBase > 0 ? Math.min(100, Math.round((uniqueVisitors / uniqueBase) * 100)) : 0;
 
   return (
-    <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+    <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5 sm:gap-4">
       {/* 1. Total Clicks + Growth Badge */}
       <div
-        className="p-5 rounded-2xl relative overflow-hidden min-w-0 transition-colors duration-300"
+        className="p-4 sm:p-5 rounded-2xl relative overflow-hidden min-w-0 transition-colors duration-300"
         style={{ backgroundColor: 'var(--glass-bg)', border: '1px solid var(--glass-border)' }}
       >
         <div className="flex items-center justify-between gap-2 mb-3">
@@ -95,9 +98,9 @@ const AnalyticsKpiGrid = ({
         </p>
       </div>
 
-      {/* 2. Unique Visitors (Cookieless Daily Hash) */}
+      {/* 2. Unique Visitors */}
       <div
-        className="p-5 rounded-2xl relative overflow-hidden min-w-0 transition-colors duration-300"
+        className="p-4 sm:p-5 rounded-2xl relative overflow-hidden min-w-0 transition-colors duration-300"
         style={{ backgroundColor: 'var(--glass-bg)', border: '1px solid var(--glass-border)' }}
       >
         <div className="flex items-center justify-between gap-2 mb-3">
@@ -110,18 +113,20 @@ const AnalyticsKpiGrid = ({
         </div>
         <div className="flex flex-wrap items-baseline gap-2">
           <p className="text-2xl sm:text-3xl font-bold text-white font-mono">
-            {uniqueVisitors.toLocaleString()}
+            {!hasVisitorHashData && totalClicks > 0 ? '—' : uniqueVisitors.toLocaleString()}
           </p>
-          {totalClicks > 0 && (
+          {hasVisitorHashData && totalClicks > 0 && (
             <span className="text-xs font-mono text-violet-300">{uniqueRatio}% unique</span>
           )}
         </div>
         <p className="text-xs text-gray-400 mt-1.5 flex items-center gap-1 truncate">
           <ShieldCheck size={12} className="text-emerald-400 shrink-0" aria-hidden="true" />
           <span className="truncate">
-            {privacyRestrictedClicks > 0
-              ? `Daily hash · ${privacyRestrictedClicks.toLocaleString()} GPC/DNT`
-              : 'Cookieless daily-rotating hash'}
+            {!hasVisitorHashData && totalClicks > 0
+              ? 'Starts tracking on new clicks'
+              : privacyRestrictedClicks > 0
+                ? `Anonymous count · ${privacyRestrictedClicks.toLocaleString()} privacy-limited`
+                : 'Anonymous daily count (no cookies)'}
           </span>
         </p>
       </div>

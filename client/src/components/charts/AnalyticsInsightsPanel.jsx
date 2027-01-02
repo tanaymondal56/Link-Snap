@@ -106,8 +106,8 @@ const AnalyticsInsightsPanel = ({ insights = null, isOverview = true, totalClick
 
   return (
     <section
-      aria-label="Instant ready-made analytics insights"
-      className="p-5 sm:p-6 rounded-2xl min-w-0 transition-colors duration-300"
+      aria-label="Automatic analytics insights"
+      className="p-4 sm:p-6 rounded-2xl min-w-0 transition-colors duration-300"
       style={{ backgroundColor: 'var(--glass-bg)', border: '1px solid var(--glass-border)' }}
     >
       {/* Header */}
@@ -119,14 +119,14 @@ const AnalyticsInsightsPanel = ({ insights = null, isOverview = true, totalClick
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-base sm:text-lg font-semibold text-white">
-                Instant Insights
+                Smart Insights
               </h2>
               <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase tracking-wider bg-purple-500/15 text-purple-300 border border-purple-500/25">
-                Zero-Math
+                Auto Summary
               </span>
             </div>
             <p className="text-xs text-gray-400">
-              Pre-computed answers, pace forecasts &amp; audience takeaways — ready to act on
+              Automatic takeaways, activity forecasts &amp; audience trends at a glance
             </p>
           </div>
         </div>
@@ -151,7 +151,7 @@ const AnalyticsInsightsPanel = ({ insights = null, isOverview = true, totalClick
             </div>
           ) : (
             <>
-              {/* Quick-Answer Zero-Math Stat Pills */}
+              {/* Quick-Answer Summary Cards */}
               <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
                 {/* Best Time to Share */}
                 <div className="p-3.5 rounded-xl bg-white/[0.03] border border-white/[0.07] min-w-0">
@@ -166,9 +166,11 @@ const AnalyticsInsightsPanel = ({ insights = null, isOverview = true, totalClick
                       'Needs more clicks'}
                   </p>
                   <p className="text-[11px] text-gray-400 mt-0.5 truncate">
-                    {timing.weekdayShare > 0 || timing.weekendShare > 0
-                      ? `${timing.weekdayShare}% weekdays · ${timing.weekendShare}% weekends`
-                      : 'Calculated in your local timezone'}
+                    {timing.peakTimeOfDay?.label
+                      ? `Most active: ${timing.peakTimeOfDay.label} (${timing.peakTimeOfDay.share}%)`
+                      : timing.weekdayShare > 0 || timing.weekendShare > 0
+                        ? `${timing.weekdayShare}% weekdays · ${timing.weekendShare}% weekends`
+                        : 'Calculated in your local timezone'}
                   </p>
                 </div>
 
@@ -196,21 +198,36 @@ const AnalyticsInsightsPanel = ({ insights = null, isOverview = true, totalClick
                   </p>
                 </div>
 
-                {/* Repeat-Click Loyalty */}
-                <div className="p-3.5 rounded-xl bg-white/[0.03] border border-white/[0.07] min-w-0">
-                  <div className="flex items-center gap-1.5 text-[11px] font-medium text-gray-400">
-                    <Repeat size={12} className="text-violet-400 shrink-0" aria-hidden="true" />
-                    <span>Repeat &amp; Loyalty</span>
+                {/* Repeat & Loyalty OR Traffic Quality Score (for legacy click data) */}
+                {engagement.hasVisitorHashData === false ? (
+                  <div className="p-3.5 rounded-xl bg-white/[0.03] border border-white/[0.07] min-w-0">
+                    <div className="flex items-center gap-1.5 text-[11px] font-medium text-gray-400">
+                      <Activity size={12} className="text-violet-400 shrink-0" aria-hidden="true" />
+                      <span>Traffic Quality Score</span>
+                    </div>
+                    <p className="text-sm font-semibold text-white font-mono mt-1">
+                      {Number(engagement.qualityScore ?? 0)}/100 · {engagement.qualityLabel || 'Good'}
+                    </p>
+                    <p className="text-[11px] text-gray-400 mt-0.5 truncate">
+                      Repeat &amp; unique loyalty tracks on new clicks
+                    </p>
                   </div>
-                  <p className="text-sm font-semibold text-white font-mono mt-1">
-                    {Number(engagement.repeatRate || 0)}% repeat ·{' '}
-                    {Number(engagement.clicksPerVisitor || 0).toFixed(2)}× / visitor
-                  </p>
-                  <p className="text-[11px] text-gray-400 mt-0.5 truncate">
-                    {Number(engagement.repeatClicks || 0).toLocaleString()} repeat clicks ·{' '}
-                    {Number(engagement.uniqueRate || 0)}% unique
-                  </p>
-                </div>
+                ) : (
+                  <div className="p-3.5 rounded-xl bg-white/[0.03] border border-white/[0.07] min-w-0">
+                    <div className="flex items-center gap-1.5 text-[11px] font-medium text-gray-400">
+                      <Repeat size={12} className="text-violet-400 shrink-0" aria-hidden="true" />
+                      <span>Repeat &amp; Loyalty</span>
+                    </div>
+                    <p className="text-sm font-semibold text-white font-mono mt-1">
+                      {Number(engagement.repeatRate || 0)}% repeat ·{' '}
+                      {Number(engagement.clicksPerVisitor || 0).toFixed(2)}× / visitor
+                    </p>
+                    <p className="text-[11px] text-gray-400 mt-0.5 truncate">
+                      {Number(engagement.repeatClicks || 0).toLocaleString()} repeat clicks ·{' '}
+                      {Number(engagement.uniqueRate || 0)}% unique
+                    </p>
+                  </div>
+                )}
 
                 {/* Human Traffic Quality */}
                 <div className="p-3.5 rounded-xl bg-white/[0.03] border border-white/[0.07] min-w-0">
@@ -248,12 +265,12 @@ const AnalyticsInsightsPanel = ({ insights = null, isOverview = true, totalClick
                   </p>
                 </div>
 
-                {/* Complete View: Top Link Pareto Concentration OR Individual: Top Channel */}
+                {/* Complete View: Top Link Share OR Individual: Leading Traffic Source */}
                 {concentration ? (
                   <div className="p-3.5 rounded-xl bg-white/[0.03] border border-white/[0.07] min-w-0">
                     <div className="flex items-center gap-1.5 text-[11px] font-medium text-gray-400">
                       <Target size={12} className="text-amber-400 shrink-0" aria-hidden="true" />
-                      <span>Link Concentration (Pareto)</span>
+                      <span>Top Link Share</span>
                     </div>
                     <p className="text-sm font-semibold text-white font-mono mt-1 truncate">
                       #1 Link: {Number(concentration.top1LinkShare || 0)}% · Top 3:{' '}

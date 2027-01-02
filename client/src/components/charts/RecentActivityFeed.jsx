@@ -90,14 +90,14 @@ const RecentActivityFeed = ({ clicks = [], maxItems = 20, compact = false }) => 
         <div className="divide-y divide-white/[0.06]">
           {visible.map((click, idx) => {
             const locationParts = [click.city, click.region, click.country].filter(
-              (v, i, arr) => v && v !== 'Unknown' && arr.indexOf(v) === i
+              (v, i, arr) => typeof v === 'string' && v.trim() && v !== 'Unknown' && arr.indexOf(v) === i
             );
             const locationText =
-              locationParts.length > 0 ? locationParts.join(', ') : 'Unknown Location';
+              locationParts.length > 0 ? locationParts.join(', ') : 'Unspecified Location';
             const techParts = [click.deviceVendor, click.device, click.os, click.browser].filter(
-              (v) => v && v !== 'Unknown'
+              (v) => typeof v === 'string' && v.trim() && v !== 'Unknown'
             );
-            const techText = techParts.length > 0 ? techParts.join(' · ') : 'Unknown Device';
+            const techText = techParts.length > 0 ? techParts.join(' · ') : 'Standard Browser';
             const referrerText =
               click.referrer && String(click.referrer).toLowerCase() !== 'direct'
                 ? click.referrer
@@ -171,12 +171,17 @@ const RecentActivityFeed = ({ clicks = [], maxItems = 20, compact = false }) => 
                       Time: {click.timeMatchType}
                     </span>
                   )}
+                  {click.httpProtocol && (
+                    <span className="px-2 py-0.5 rounded-md bg-white/5 border border-white/10 text-gray-300 font-mono text-[10px] font-medium">
+                      {click.httpProtocol}
+                    </span>
+                  )}
                   {click.privacyRestricted && (
                     <span
-                      title="Visitor sent Sec-GPC or DNT — granular fields omitted"
+                      title="Visitor enabled browser privacy controls (Sec-GPC / DNT) — granular details omitted"
                       className="px-2 py-0.5 rounded-md bg-emerald-500/10 border border-emerald-500/20 text-emerald-300 text-[10px] font-medium"
                     >
-                      GPC/DNT
+                      Privacy Mode
                     </span>
                   )}
                 </div>

@@ -28,9 +28,26 @@ try {
   regionDisplayNames = null;
 }
 
+const extractSafeString = (val) => {
+  if (typeof val === 'string') {
+    const trimmed = val.trim();
+    return trimmed && trimmed !== '[object Object]' ? trimmed : null;
+  }
+  if (val && typeof val === 'object') {
+    return (
+      extractSafeString(val.region) ||
+      extractSafeString(val.city) ||
+      extractSafeString(val.country) ||
+      extractSafeString(val.name) ||
+      null
+    );
+  }
+  return null;
+};
+
 const formatLocationLabel = (raw, mode = 'country') => {
-  if (!raw || raw === 'Unknown') return 'Unknown';
-  const str = String(raw).trim();
+  const str = extractSafeString(raw);
+  if (!str || str === 'Unknown') return 'Unknown';
   if (mode === 'continent' && CONTINENT_NAMES[str.toUpperCase()]) {
     return CONTINENT_NAMES[str.toUpperCase()];
   }
@@ -87,22 +104,28 @@ const LocationChart = ({
   const normalized = Array.isArray(data)
     ? data
         .map((entry) => {
-          const rawId = entry._id ?? entry.country ?? entry.region ?? entry.city ?? 'Unknown';
+          const rawId =
+            extractSafeString(entry?._id) ||
+            extractSafeString(entry?.region) ||
+            extractSafeString(entry?.city) ||
+            extractSafeString(entry?.country);
+          if (!rawId) return null;
           const label = formatLocationLabel(rawId, mode);
+          const safeCountry = extractSafeString(entry?.country);
           const sublabel =
-            entry.country && (entry.city || entry.region) && entry.country !== 'Unknown'
-              ? formatLocationLabel(entry.country, 'country')
+            safeCountry && (extractSafeString(entry?.city) || extractSafeString(entry?.region)) && safeCountry !== 'Unknown'
+              ? formatLocationLabel(safeCountry, 'country')
               : null;
           return {
             rawId,
             label,
-            shortLabel: label.length > 16 ? `${label.slice(0, 15)}…` : label,
+            shortLabel: label.length > 15 ? `${label.slice(0, 14)}…` : label,
             sublabel,
             count: Number(entry.count || 0),
             share: typeof entry.share === 'number' ? entry.share : undefined,
           };
         })
-        .filter((entry) => entry.count > 0)
+        .filter((entry) => entry && entry.count > 0)
         .slice(0, 10)
     : [];
 
@@ -130,7 +153,7 @@ const LocationChart = ({
           <YAxis
             dataKey="shortLabel"
             type="category"
-            width={118}
+            width={106}
             tick={{ fill: '#cbd5e1', fontSize: 12 }}
             tickLine={false}
             axisLine={false}

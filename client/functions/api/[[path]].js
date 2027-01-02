@@ -193,10 +193,14 @@ export async function onRequest(context) {
     headers.set('cf-pseudo-ipv4', pseudoIPv4);
   }
 
-  // Forward Cloudflare GeoIP metadata and Ray ID for request tracing
+  // Forward Cloudflare GeoIP metadata, HTTP protocol, and Ray ID for request tracing & analytics
   const cf = request.cf || {};
   if (cf.city) headers.set('cf-ipcity', cf.city);
   if (cf.country) headers.set('cf-ipcountry', cf.country);
+  if (cf.region) headers.set('cf-region', cf.region);
+  if (cf.continent) headers.set('cf-ipcontinent', cf.continent);
+  if (cf.timezone) headers.set('cf-timezone', cf.timezone);
+  if (cf.httpProtocol) headers.set('cf-http-protocol', cf.httpProtocol);
   const cfRay = request.headers.get('cf-ray');
   if (cfRay) headers.set('cf-ray', cfRay);
 

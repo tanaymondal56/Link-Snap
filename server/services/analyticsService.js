@@ -121,6 +121,75 @@ const CONTINENT_NAMES = {
     SA: 'South America',
 };
 
+// Country -> Continent lookup for fallback when cf-ipcontinent header is absent (and legacy enrichment)
+const COUNTRY_TO_CONTINENT = {
+    india: 'Asia', china: 'Asia', japan: 'Asia', 'south korea': 'Asia', singapore: 'Asia',
+    indonesia: 'Asia', thailand: 'Asia', vietnam: 'Asia', philippines: 'Asia', malaysia: 'Asia',
+    pakistan: 'Asia', bangladesh: 'Asia', 'sri lanka': 'Asia', nepal: 'Asia', 'united arab emirates': 'Asia',
+    'saudi arabia': 'Asia', israel: 'Asia', turkey: 'Asia', taiwan: 'Asia', 'hong kong': 'Asia',
+    qatar: 'Asia', kuwait: 'Asia', oman: 'Asia', bahrain: 'Asia', kazakhstan: 'Asia',
+    'united states': 'North America', canada: 'North America', mexico: 'North America',
+    'costa rica': 'North America', panama: 'North America', jamaica: 'North America',
+    'united kingdom': 'Europe', germany: 'Europe', france: 'Europe', italy: 'Europe', spain: 'Europe',
+    netherlands: 'Europe', sweden: 'Europe', norway: 'Europe', denmark: 'Europe', finland: 'Europe',
+    switzerland: 'Europe', austria: 'Europe', belgium: 'Europe', ireland: 'Europe', portugal: 'Europe',
+    poland: 'Europe', czechia: 'Europe', 'czech republic': 'Europe', romania: 'Europe', greece: 'Europe',
+    ukraine: 'Europe', hungary: 'Europe', russia: 'Europe',
+    brazil: 'South America', argentina: 'South America', colombia: 'South America', chile: 'South America',
+    peru: 'South America', uruguay: 'South America', ecuador: 'South America',
+    australia: 'Oceania', 'new zealand': 'Oceania',
+    'south africa': 'Africa', nigeria: 'Africa', kenya: 'Africa', egypt: 'Africa', morocco: 'Africa',
+    ghana: 'Africa', ethiopia: 'Africa', tanzania: 'Africa',
+};
+
+/**
+ * Infer continent name from a resolved country name when cf-ipcontinent was not present.
+ *
+ * @param {unknown} countryName
+ * @returns {string|null}
+ */
+export const inferContinentFromCountry = (countryName) => {
+    if (typeof countryName !== 'string') return null;
+    const key = countryName.trim().toLowerCase();
+    return Object.hasOwn(COUNTRY_TO_CONTINENT, key) ? COUNTRY_TO_CONTINENT[key] : null;
+};
+
+/**
+ * Normalize Cloudflare edge httpProtocol header to coarse transport protocol.
+ *
+ * @param {unknown} rawProto
+ * @returns {'HTTP/3'|'HTTP/2'|'HTTP/1.1'|null}
+ */
+export const normalizeHttpProtocol = (rawProto) => {
+    if (typeof rawProto !== 'string') return null;
+    const upper = rawProto.trim().toUpperCase();
+    if (upper.startsWith('HTTP/3') || upper === 'H3') return 'HTTP/3';
+    if (upper.startsWith('HTTP/2') || upper === 'H2') return 'HTTP/2';
+    if (upper.startsWith('HTTP/1')) return 'HTTP/1.1';
+    return null;
+};
+
+/**
+ * Extract coarse OS family from low-entropy W3C Client Hints header (Sec-CH-UA-Platform).
+ * Used as fallback when browsers reduce User-Agent strings.
+ *
+ * @param {unknown} rawPlatform
+ * @returns {string|null}
+ */
+export const parseClientHintPlatform = (rawPlatform) => {
+    if (typeof rawPlatform !== 'string') return null;
+    const cleaned = rawPlatform.replace(/^["']|["']$/g, '').trim();
+    if (!cleaned || cleaned.toLowerCase() === 'unknown') return null;
+    const lower = cleaned.toLowerCase();
+    if (lower === 'macos' || lower === 'mac os') return 'macOS';
+    if (lower === 'windows') return 'Windows';
+    if (lower === 'android') return 'Android';
+    if (lower === 'ios') return 'iOS';
+    if (lower === 'linux') return 'Linux';
+    if (lower === 'chrome os' || lower === 'chromeos') return 'Chrome OS';
+    return cleaned.slice(0, 32);
+};
+
 /**
  * Map Cloudflare edge cf-ipcontinent 2-letter code to a human-readable continent name.
  *
@@ -702,14 +771,22 @@ const parseUserAgent = (ua) => {
     const os = parser.getOS();
     const device = parser.getDevice();
 
+    const rawOsName = String(os.name || 'Unknown').slice(0, 64);
+    const normalizedOs = rawOsName === 'Mac OS' ? 'macOS' : rawOsName;
+    const rawVendor = device.vendor ? String(device.vendor).trim().slice(0, 64) || null : null;
+    // Infer coarse Apple brand for macOS/iOS/iPadOS where desktop/mobile UA omits vendor token
+    const inferredVendor =
+        rawVendor ||
+        (['macOS', 'iOS', 'iPadOS'].includes(normalizedOs) ? 'Apple' : null);
+
     const parsed = {
         browser: String(browser.name || 'Unknown').slice(0, 64),
-        os: String(os.name || 'Unknown').slice(0, 64),
+        os: normalizedOs,
         device: String(
             device.type ? (device.type.charAt(0).toUpperCase() + device.type.slice(1)) : 'Desktop'
         ).slice(0, 32),
         // Coarse hardware brand only (e.g. Apple, Samsung, Google) — NEVER model numbers or build IDs
-        deviceVendor: device.vendor ? String(device.vendor).trim().slice(0, 64) || null : null,
+        deviceVendor: inferredVendor,
     };
 
     if (uaCache.size >= MAX_UA_CACHE) {
@@ -739,7 +816,14 @@ export const buildAnalyticsRecord = (urlId, req, extras = {}) => {
 
     // Security: Truncate raw UA to prevent ReDoS; parse into coarse families only (never persist raw UA)
     const rawUA = typeof headers['user-agent'] === 'string' ? headers['user-agent'].substring(0, 500) : '';
-    const { browser, os, device, deviceVendor: parsedVendor } = parseUserAgent(rawUA);
+    const parsedUA = parseUserAgent(rawUA);
+    const browser = parsedUA.browser;
+    // Fall back to low-entropy W3C Sec-CH-UA-Platform / Sec-CH-UA-Mobile when UA is reduced
+    const hintOs = parseClientHintPlatform(headers['sec-ch-ua-platform']);
+    const os = parsedUA.os !== 'Unknown' ? parsedUA.os : (hintOs || 'Unknown');
+    const hintMobile = String(headers['sec-ch-ua-mobile'] || '').trim() === '?1';
+    const device = parsedUA.device === 'Desktop' && hintMobile ? 'Mobile' : parsedUA.device;
+    const parsedVendor = parsedUA.deviceVendor || (['macOS', 'iOS', 'iPadOS'].includes(os) ? 'Apple' : null);
 
     // Honor Global Privacy Control (Sec-GPC: 1) & Do Not Track (DNT: 1)
     const privacyRestricted = isPrivacyRestrictedRequest(req);
@@ -764,7 +848,6 @@ export const buildAnalyticsRecord = (urlId, req, extras = {}) => {
         });
 
     // Coarse GeoIP from Cloudflare edge headers (0ms CPU lookup, zero GPS)
-    const continent = resolveContinentName(headers['cf-ipcontinent']);
     const cfCountry = headers['cf-ipcountry'];
     let resolvedCountry = 'Unknown';
     if (cfCountry && typeof cfCountry === 'string' && cfCountry.toUpperCase() !== 'XX') {
@@ -776,6 +859,10 @@ export const buildAnalyticsRecord = (urlId, req, extras = {}) => {
         }
     }
     resolvedCountry = String(resolvedCountry).slice(0, 100);
+    const continent =
+        resolveContinentName(headers['cf-ipcontinent']) ||
+        inferContinentFromCountry(resolvedCountry);
+    const httpProtocol = normalizeHttpProtocol(headers['cf-http-protocol']);
 
     // Strictly omit granular fields + hardware brand under Sec-GPC: 1 / DNT: 1
     const region = privacyRestricted ? null : sanitizeGeoHeader(headers['cf-region'], 100);
@@ -830,6 +917,7 @@ export const buildAnalyticsRecord = (urlId, req, extras = {}) => {
         utmCampaign: utms.utmCampaign,
         utmTerm: utms.utmTerm,
         utmContent: utms.utmContent,
+        httpProtocol,
         isBot,
         botCategory,
     };

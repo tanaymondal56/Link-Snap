@@ -83,12 +83,20 @@ const ENTRY_TYPE_META = {
 };
 
 const UTM_PILLS = [
-  { id: 'source', label: 'utm_source', gradient: 'from-purple-500 to-pink-500' },
-  { id: 'medium', label: 'utm_medium', gradient: 'from-blue-500 to-cyan-500' },
-  { id: 'campaign', label: 'utm_campaign', gradient: 'from-emerald-500 to-teal-400' },
-  { id: 'term', label: 'utm_term', gradient: 'from-amber-500 to-orange-500' },
-  { id: 'content', label: 'utm_content', gradient: 'from-indigo-500 to-violet-500' },
+  { id: 'source', label: 'Source', param: 'utm_source', gradient: 'from-purple-500 to-pink-500' },
+  { id: 'medium', label: 'Medium', param: 'utm_medium', gradient: 'from-blue-500 to-cyan-500' },
+  { id: 'campaign', label: 'Campaign', param: 'utm_campaign', gradient: 'from-emerald-500 to-teal-400' },
+  { id: 'term', label: 'Keyword', param: 'utm_term', gradient: 'from-amber-500 to-orange-500' },
+  { id: 'content', label: 'Content', param: 'utm_content', gradient: 'from-indigo-500 to-violet-500' },
 ];
+
+const safeText = (val, fallback = 'Unknown') => {
+  if (typeof val === 'string') {
+    const trimmed = val.trim();
+    if (trimmed && trimmed !== '[object Object]') return trimmed;
+  }
+  return fallback;
+};
 
 const ProgressRow = ({
   label,
@@ -247,9 +255,9 @@ const TrafficAttributionCard = ({
     ) : (
       <div className="space-y-3">
         {referrers.map((entry, idx) => {
-          const rawLabel = entry._id || entry.referrer || entry.name || 'direct';
+          const rawLabel = safeText(entry?._id ?? entry?.referrer ?? entry?.name, 'direct');
           const displayLabel =
-            String(rawLabel).toLowerCase() === 'direct' ? 'Direct / Unknown' : rawLabel;
+            rawLabel.toLowerCase() === 'direct' ? 'Direct / Unspecified' : rawLabel;
           return (
             <ProgressRow
               key={`${rawLabel}-${idx}`}
@@ -371,8 +379,9 @@ const TrafficAttributionCard = ({
                   type="button"
                   role="tab"
                   aria-selected={utmDim === pill.id}
+                  title={pill.param}
                   onClick={() => setUtmDim(pill.id)}
-                  className={`px-2.5 py-1 rounded-lg text-xs font-mono transition-colors border ${
+                  className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-colors border ${
                     utmDim === pill.id
                       ? 'bg-purple-600 text-white border-purple-500'
                       : 'bg-white/5 text-gray-400 border-white/10 hover:text-white hover:bg-white/10'
@@ -387,14 +396,14 @@ const TrafficAttributionCard = ({
 
           {activeUtmList.length === 0 ? (
             <p className="text-xs text-gray-500 py-4">
-              No <span className="font-mono">{activeUtmMeta.label}</span> tags recorded yet.
+              No {activeUtmMeta.label.toLowerCase()} (<span className="font-mono">{activeUtmMeta.param}</span>) tags recorded yet.
             </p>
           ) : (
             <div className="space-y-2.5">
               {activeUtmList.slice(0, 10).map((entry, idx) => (
                 <ProgressRow
-                  key={`${utmDim}-${entry._id}-${idx}`}
-                  label={entry._id || 'Unknown'}
+                  key={`${utmDim}-${safeText(entry?._id, String(idx))}-${idx}`}
+                  label={safeText(entry?._id)}
                   count={Number(entry.count || 0)}
                   total={activeUtmTotal}
                   share={entry.share}
@@ -424,7 +433,7 @@ const TrafficAttributionCard = ({
               </div>
               <div>
                 <h3 className="text-base font-semibold text-white">Traffic Channels</h3>
-                <p className="text-xs text-gray-400">Pre-computed share across source categories</p>
+                <p className="text-xs text-gray-400">Traffic distribution across source categories</p>
               </div>
             </div>
             {renderChannels()}
