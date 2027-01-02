@@ -134,6 +134,47 @@ export const parseAnalyticsDateRange = ({ range, from, to, retentionDate = null,
     return { normalizedRange, startDate, endDate, fromKey, toKey, retentionClamped };
 };
 
+// Canonicalize deprecated IANA timezone aliases that browsers (e.g. Chrome on Windows/Android)
+// emit but strict MongoDB tzdata builds reject with Location40485 ("unrecognized time zone identifier").
+const LEGACY_TIMEZONE_ALIASES = {
+    'Asia/Calcutta': 'Asia/Kolkata',
+    'Asia/Katmandu': 'Asia/Kathmandu',
+    'Asia/Saigon': 'Asia/Ho_Chi_Minh',
+    'Asia/Rangoon': 'Asia/Yangon',
+    'Asia/Chungking': 'Asia/Shanghai',
+    'Asia/Chongqing': 'Asia/Shanghai',
+    'Asia/Harbin': 'Asia/Shanghai',
+    'Asia/Kashgar': 'Asia/Urumqi',
+    'Asia/Ujung_Pandang': 'Asia/Makassar',
+    'Asia/Macao': 'Asia/Macau',
+    'Asia/Dacca': 'Asia/Dhaka',
+    'Asia/Thimbu': 'Asia/Thimphu',
+    'Europe/Kiev': 'Europe/Kyiv',
+    'US/Eastern': 'America/New_York',
+    'US/Central': 'America/Chicago',
+    'US/Mountain': 'America/Denver',
+    'US/Pacific': 'America/Los_Angeles',
+    'US/Alaska': 'America/Anchorage',
+    'US/Hawaii': 'Pacific/Honolulu',
+    'Canada/Eastern': 'America/Toronto',
+    'Canada/Central': 'America/Winnipeg',
+    'Canada/Mountain': 'America/Edmonton',
+    'Canada/Pacific': 'America/Vancouver',
+    'Australia/ACT': 'Australia/Sydney',
+    'Australia/NSW': 'Australia/Sydney',
+    'Australia/Victoria': 'Australia/Melbourne',
+    'Etc/GMT': 'UTC',
+    'Etc/UTC': 'UTC',
+    'GMT': 'UTC',
+};
+
+const isMongoTimezoneError = (err) => {
+    if (!err) return false;
+    if (err.code === 40485 || err.codeName === 'Location40485') return true;
+    const msg = String(err.message || '');
+    return /unrecognized time\s*zone|invalid time\s*zone|time\s*zone/i.test(msg);
+};
+
 /**
  * Validate and normalize client timezone header/query parameter.
  *
@@ -145,11 +186,30 @@ export const resolveValidTimezone = (req) => {
     if (!requestedTz || typeof requestedTz !== 'string') return 'UTC';
     const trimmed = requestedTz.trim().slice(0, 64);
     if (!trimmed) return 'UTC';
+    const canonical = LEGACY_TIMEZONE_ALIASES[trimmed] || trimmed;
     try {
-        Intl.DateTimeFormat(undefined, { timeZone: trimmed });
-        return trimmed;
+        Intl.DateTimeFormat(undefined, { timeZone: canonical });
+        return canonical;
     } catch {
         return 'UTC';
+    }
+};
+
+/**
+ * Execute an analytics aggregation pipeline with automatic fallback to 'UTC' if MongoDB's
+ * tzdata rejects a rare/legacy timezone identifier (Location40485), preventing HTTP 500s.
+ */
+const runAnalyticsFacetWithTzFallback = async (buildPipeline, requestedTz) => {
+    try {
+        const rows = await Analytics.aggregate(buildPipeline(requestedTz));
+        return { aggResult: rows?.[0] || {}, effectiveTz: requestedTz };
+    } catch (err) {
+        if (requestedTz !== 'UTC' && isMongoTimezoneError(err)) {
+            logger.warn(`[Analytics] MongoDB rejected timezone "${requestedTz}", falling back to UTC: ${err.message}`);
+            const rows = await Analytics.aggregate(buildPipeline('UTC'));
+            return { aggResult: rows?.[0] || {}, effectiveTz: 'UTC' };
+        }
+        throw err;
     }
 };
 
@@ -1111,9 +1171,12 @@ const findAuthorizedUrl = async (shortId, req) => {
  * and legacy Analytics docs without ownerId (indexed by urlId $in bounded userUrlIds).
  */
 const buildOverviewMatchConditions = ({ userId, urlIds, startDate, endDate, exclusiveEnd = false, excludeBots = false }) => {
+    const ownerObjectId = mongoose.Types.ObjectId.isValid(userId)
+        ? new mongoose.Types.ObjectId(String(userId))
+        : userId;
     const conditions = {
         $or: [
-            { ownerId: userId },
+            { ownerId: ownerObjectId },
             { ownerId: null, urlId: { $in: urlIds } },
         ],
     };
@@ -1276,11 +1339,11 @@ export const getOverviewAnalytics = async (req, res) => {
                 now,
             });
 
-            const mainPipeline = [
+            const buildOverviewPipeline = (tz) => [
                 { $match: currentMatch },
                 {
                     $facet: {
-                        ...buildSharedFacetStages(validTz),
+                        ...buildSharedFacetStages(tz),
                         topLinks: [
                             {
                                 $group: {
@@ -1320,10 +1383,11 @@ export const getOverviewAnalytics = async (req, res) => {
                 ])
                 : Promise.resolve(null);
 
-            const [[aggResult], prevResult] = await Promise.all([
-                Analytics.aggregate(mainPipeline),
+            const [{ aggResult, effectiveTz }, prevResult] = await Promise.all([
+                runAnalyticsFacetWithTzFallback(buildOverviewPipeline, validTz),
                 prevPromise,
             ]);
+            meta.tz = effectiveTz;
 
             const counts = aggResult?.summaryCounts?.[0] || {};
             const totalClicks = Number(counts.totalClicks) || 0;
@@ -1638,11 +1702,11 @@ export const getUrlAnalytics = async (req, res) => {
 
         // 5. Aggregate Data — Single roundtrip $facet pipeline with singleflight coalescing (prevents Cache Stampede)
         const analyticsData = await coalesceInflight(inflightAnalytics, cacheKey, async () => {
-            const mainPipeline = [
+            const buildLinkPipeline = (tz) => [
                 buildLinkMatch(),
                 {
                     $facet: {
-                        ...buildSharedFacetStages(validTz),
+                        ...buildSharedFacetStages(tz),
                         // Last 20 anonymized clicks — strictly ZERO raw IPs, visitorHash, or raw User-Agent
                         recentClicks: [
                             { $sort: { timestamp: -1 } },
@@ -1687,10 +1751,11 @@ export const getUrlAnalytics = async (req, res) => {
                 ])
                 : Promise.resolve(null);
 
-            const [[aggregationResult], prevResult] = await Promise.all([
-                Analytics.aggregate(mainPipeline),
+            const [{ aggResult: aggregationResult, effectiveTz }, prevResult] = await Promise.all([
+                runAnalyticsFacetWithTzFallback(buildLinkPipeline, validTz),
                 prevPromise,
             ]);
+            meta.tz = effectiveTz;
 
             const counts = aggregationResult?.summaryCounts?.[0] || {};
             const totalClicks = Number(counts.totalClicks) || 0;

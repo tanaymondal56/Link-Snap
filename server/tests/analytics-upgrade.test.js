@@ -1009,4 +1009,61 @@ describe('Overview & Enhanced Link Analytics endpoints', () => {
         assert.ok(res.body.includes(`"'=1+1"`));
         assert.ok(res.body.includes('"true"'));
     });
+
+    it('canonicalizes legacy IANA timezone aliases like Asia/Calcutta and falls back to UTC on MongoDB Location40485', async () => {
+        assert.equal(resolveValidTimezone({ query: { tz: 'Asia/Calcutta' } }), 'Asia/Kolkata');
+        assert.equal(resolveValidTimezone({ query: { tz: 'Europe/Kiev' } }), 'Europe/Kyiv');
+        assert.equal(resolveValidTimezone({ query: { tz: 'US/Eastern' } }), 'America/New_York');
+
+        const userId = new mongoose.Types.ObjectId();
+        const urlId = new mongoose.Types.ObjectId();
+
+        Url.find = () => ({
+            sort() { return this; },
+            limit() { return this; },
+            select() { return this; },
+            async lean() {
+                return [{ _id: urlId, shortId: 'tz1', originalUrl: 'https://example.com', clicks: 2, isActive: true }];
+            },
+        });
+
+        let aggCalls = 0;
+        Analytics.aggregate = async (pipeline) => {
+            aggCalls += 1;
+            const facet = pipeline.find((s) => s.$facet)?.$facet;
+            if (facet) {
+                const tzUsed = facet.clicksByHour?.[0]?.$group?._id?.$hour?.timezone;
+                if (tzUsed !== 'UTC') {
+                    const tzErr = new Error(`unrecognized time zone identifier: "${tzUsed}"`);
+                    tzErr.code = 40485;
+                    throw tzErr;
+                }
+                return [{
+                    summaryCounts: [{ totalClicks: 2, humanClicks: 2, botClicks: 0, privacyRestrictedClicks: 0 }],
+                    uniqueVisitors: [{ count: 1 }],
+                    clicksByDate: [],
+                    clicksByHour: [],
+                    clicksByDayOfWeek: [],
+                    activityMatrix: [],
+                    topLinks: [],
+                }];
+            }
+            return [{ count: 0 }];
+        };
+
+        const res = createMockRes();
+        await getOverviewAnalytics(
+            {
+                query: { tz: 'Asia/Calcutta', range: '30d' },
+                headers: {},
+                user: { _id: String(userId), role: 'user', subscription: { tier: 'pro', status: 'active' } },
+            },
+            res
+        );
+
+        assert.equal(res.statusCode, 200);
+        assert.equal(res.body.meta.tz, 'UTC');
+        assert.equal(res.body.summary.totalClicks, 2);
+        assert.ok(aggCalls >= 2, 'expected retry with UTC after Location40485');
+    });
 });
