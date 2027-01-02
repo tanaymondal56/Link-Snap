@@ -5,10 +5,13 @@ import { VitePWA } from 'vite-plugin-pwa'
 import viteCompression from 'vite-plugin-compression'
 import tailwindcss from '@tailwindcss/vite'
 import path from 'node:path'
+import crypto from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
+const clientPkg = JSON.parse(readFileSync(path.resolve(__dirname, 'package.json'), 'utf8'))
 
 // ── guard against unreplaced %VITE_*% literals in index.html ────────────
 // Vite only substitutes %ENV% when the variable is defined; otherwise the raw
@@ -39,10 +42,30 @@ const preserveCfAsync = () => ({
   },
 });
 
+// Emit lightweight static build-meta.json (~80 bytes) served directly from Cloudflare Pages edge
+// so open clients detect fresh deployments immediately without hitting the origin API.
+const emitBuildMeta = (buildId, version) => ({
+  name: 'emit-build-meta',
+  generateBundle() {
+    this.emitFile({
+      type: 'asset',
+      fileName: 'build-meta.json',
+      source: JSON.stringify({
+        buildId,
+        version,
+        builtAt: new Date().toISOString(),
+      }),
+    });
+  },
+});
+
 // https://vite.dev/config/
 export default defineConfig(async ({ mode }) => {
   // Dev-only plugins loaded conditionally
   const isDev = mode !== 'production'
+  const appBuildId = isDev
+    ? 'dev'
+    : `${clientPkg.version}-${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}`
 
   // Load dev plugins only in development
   const devPlugins = isDev ? [
@@ -63,6 +86,9 @@ export default defineConfig(async ({ mode }) => {
   ] : []
 
   return {
+    define: {
+      __APP_BUILD_ID__: JSON.stringify(appBuildId),
+    },
     resolve: {
       alias: mode !== 'development' ? [
         {
@@ -82,6 +108,7 @@ export default defineConfig(async ({ mode }) => {
     plugins: [
       htmlEnvFallback(),
       preserveCfAsync(),
+      emitBuildMeta(appBuildId, clientPkg.version),
       tailwindcss(),
       react({
         // React Compiler (stable, React 19): auto-memoization at build time —
@@ -115,6 +142,7 @@ export default defineConfig(async ({ mode }) => {
           // Exclude heavy/admin/SEO-only assets from initial SW precache so install & iOS updates stay fast;
           // lazy JS chunks are still runtime-cached on demand by the /assets/* CacheFirst rule below.
           globIgnores: [
+            '**/build-meta.json',
             '**/50x.html',
             '**/og-image.*',
             '**/vite.svg',
@@ -145,12 +173,13 @@ export default defineConfig(async ({ mode }) => {
           // Runtime caching for static assets & offline fallbacks
           runtimeCaching: [
             {
-              // Immutable content-hashed Vite bundles (/assets/*) — safe for CacheFirst
+              // Immutable content-hashed Vite bundles (/assets/*) — versioned per build so
+              // previous chunks stay available on open tabs until reload, then get pruned cleanly.
               urlPattern: ({ sameOrigin, url }) =>
                 sameOrigin && url.pathname.startsWith('/assets/'),
               handler: 'CacheFirst',
               options: {
-                cacheName: 'static-assets',
+                cacheName: `static-assets-${appBuildId}`,
                 cacheableResponse: {
                   statuses: [0, 200],
                 },

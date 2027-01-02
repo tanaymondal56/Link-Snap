@@ -13,7 +13,9 @@ import ShareModalProvider from './components/ui/ShareModal';
 import ExternalLinkProvider from './components/ui/ExternalLinkModal';
 import ConnectionErrorModal from './components/ui/ConnectionErrorModal';
 import OfflineIndicator from './components/OfflineIndicator';
+import PWAUpdatePrompt from './components/PWAUpdatePrompt';
 import { initializeVersion } from './config/version';
+import { checkForPWAUpdate } from './pwa';
 import lazyWithRetry from './utils/lazyWithRetry';
 
 // Progressive dynamic import wrapper with retries for resilient PWA route loading
@@ -24,7 +26,6 @@ const AuthModal = lazyRetry(() => import('./components/AuthModal'));
 const DevCommandCenter = lazyRetry(() => import('./components/DevCommandCenter'));
 const EasterEggs = lazyRetry(() => import('./components/EasterEggs'));
 const CommandPalette = lazyRetry(() => import('./components/CommandPalette'));
-const PWAUpdatePrompt = lazyRetry(() => import('./components/PWAUpdatePrompt'));
 const PostUpdateChoiceModal = lazyRetry(() => import('./components/PostUpdateChoiceModal'));
 // Lazy load AdminLayout
 const LazyAdminLayout = lazyRetry(() => import('./components/AdminLayout'));
@@ -167,12 +168,13 @@ const ToastRegistrar = () => {
   return null;
 };
 
-// Scroll to top on route pathname changes (BrowserRouter-compatible)
+// Scroll to top and check for newly deployed frontend updates on route transitions
 const ScrollToTop = () => {
   const { pathname } = useLocation();
 
   useEffect(() => {
     window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
+    void checkForPWAUpdate();
   }, [pathname]);
 
   return null;
@@ -362,15 +364,11 @@ function App() {
                 <ExternalLinkProvider>
                   <OfflineIndicator>
                     <AppContent />
+                    {/* PWA Update Prompt - inside OfflineIndicator so useOffline() stays reactive */}
+                    {enablePwaFeatures && <PWAUpdatePrompt />}
                   </OfflineIndicator>
                   {/* Connection Lost / 502 / Server Down Custom Modal */}
                   <ConnectionErrorModal />
-                  {/* PWA Update Prompt - shows when new version is available */}
-                  {enablePwaFeatures && (
-                    <Suspense fallback={null}>
-                      <PWAUpdatePrompt />
-                    </Suspense>
-                  )}
                   {/* Add to Home Screen Prompt - shows for mobile users (lazy loaded) */}
                   {enablePwaFeatures && (
                     <Suspense fallback={null}>

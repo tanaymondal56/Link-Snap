@@ -17,6 +17,7 @@
     "/apple-touch-icon-180x180.png",
     "/manifest.json",
     "/manifest.webmanifest",
+    "/build-meta.json",
     "/sw.js",
     "/robots.txt",
     "/sitemap.xml",

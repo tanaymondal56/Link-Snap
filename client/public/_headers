@@ -27,6 +27,9 @@
 /manifest.webmanifest
   Cache-Control: no-cache, no-store, must-revalidate
 
+/build-meta.json
+  Cache-Control: no-cache, no-store, must-revalidate
+
 /robots.txt
   Cache-Control: public, max-age=86400, stale-while-revalidate=86400
 
