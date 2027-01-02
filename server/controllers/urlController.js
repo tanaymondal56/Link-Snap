@@ -126,6 +126,8 @@ const getPublicConfig = async (req, res, next) => {
         res.json({
             turnstileAnonEnabled,
             turnstileSiteKey: turnstileAnonEnabled ? siteKey : '',
+            clientCacheEpoch: Number(settings?.clientCacheEpoch) || 1,
+            clientCacheEpochUpdatedAt: settings?.clientCacheEpochUpdatedAt || null,
         });
     } catch (error) {
         next(error);

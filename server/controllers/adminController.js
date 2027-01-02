@@ -675,6 +675,8 @@ const formatSettingsResponse = (settings) => {
     settingsObj.turnstileAnonEnabled = Boolean(settingsObj.turnstileAnonEnabled);
     settingsObj.turnstileSecretConfigured = Boolean(process.env.TURNSTILE_SECRET_KEY?.trim());
     settingsObj.turnstileSiteKeyConfigured = Boolean(process.env.TURNSTILE_SITE_KEY?.trim());
+    settingsObj.clientCacheEpoch = Number(settingsObj.clientCacheEpoch) || 1;
+    settingsObj.clientCacheEpochUpdatedAt = settingsObj.clientCacheEpochUpdatedAt || null;
     return settingsObj;
 };
 
@@ -779,6 +781,45 @@ export const updateSettings = async (req, res, next) => {
         logger.debug('[updateSettings] Settings saved successfully!');
 
         res.json(formatSettingsResponse(settings));
+    } catch (error) {
+        next(error);
+    }
+};
+
+// @desc    Force all clients (browsers & PWAs) to renew Service Worker and clear Cache Storage
+// @route   POST /api/admin/settings/force-cache-renew
+// @access  Admin
+export const forceRenewClientCache = async (req, res, next) => {
+    try {
+        const now = new Date();
+        let updated = await Settings.findOneAndUpdate(
+            {},
+            {
+                $inc: { clientCacheEpoch: 1 },
+                $set: { clientCacheEpochUpdatedAt: now },
+            },
+            { new: true }
+        );
+
+        // Empty DB fallback (avoids MongoDB Error 40 from $inc + setDefaultsOnInsert)
+        if (!updated) {
+            updated = await Settings.create({
+                clientCacheEpoch: 2,
+                clientCacheEpochUpdatedAt: now,
+            });
+        }
+
+        await invalidateSettings();
+
+        logger.info(
+            `[Admin] Remote client cache renewal triggered by ${req.user?.email || req.user?._id || 'admin'} — epoch=${updated.clientCacheEpoch}`
+        );
+
+        res.json({
+            message: `Client cache renewal broadcasted (Epoch #${updated.clientCacheEpoch})`,
+            clientCacheEpoch: Number(updated.clientCacheEpoch) || 1,
+            clientCacheEpochUpdatedAt: updated.clientCacheEpochUpdatedAt || now,
+        });
     } catch (error) {
         next(error);
     }

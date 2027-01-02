@@ -36,8 +36,38 @@ const AdminSettings = () => {
     turnstileAnonEnabled: false,
     turnstileSecretConfigured: false,
     turnstileSiteKeyConfigured: false,
+    clientCacheEpoch: 1,
+    clientCacheEpochUpdatedAt: null,
   });
   const [togglingTurnstile, setTogglingTurnstile] = useState(false);
+  const [renewingClients, setRenewingClients] = useState(false);
+
+  const handleForceRenewAllClients = async () => {
+    const confirmed = await confirm({
+      title: 'Force Renew All Client Caches?',
+      message:
+        'This broadcasts a new cache epoch to all connected browsers and installed PWAs (iOS, Android, Desktop). Each client will automatically clear its Service Worker & Cache Storage and reload fresh on its next check or open. Users stay logged in.',
+      variant: 'danger',
+      confirmText: 'Broadcast Renewal',
+      cancelText: 'Cancel',
+    });
+    if (!confirmed) return;
+
+    setRenewingClients(true);
+    try {
+      const { data } = await api.post('/admin/settings/force-cache-renew');
+      setSettings((prev) => ({
+        ...prev,
+        clientCacheEpoch: data.clientCacheEpoch,
+        clientCacheEpochUpdatedAt: data.clientCacheEpochUpdatedAt,
+      }));
+      showToast.success(data.message || 'Client cache renewal broadcasted');
+    } catch (err) {
+      showToast.error(err.response?.data?.message || 'Failed to broadcast client cache renewal');
+    } finally {
+      setRenewingClients(false);
+    }
+  };
 
   const handleToggleTurnstile = async () => {
     const currentlyEnabled = Boolean(settings.turnstileAnonEnabled);
@@ -636,6 +666,50 @@ const AdminSettings = () => {
                   </span>
                 </p>
               )}
+            </div>
+          </div>
+        </BentoCard>
+
+        {/* Remote Client Cache & PWA Force Renewal */}
+        <BentoCard
+          title="Client Cache & PWA Force Renewal"
+          icon={RefreshCw}
+          variant="default"
+          className="col-span-1 lg:col-span-2"
+        >
+          <div className="mt-4">
+            <div className="p-4 rounded-xl bg-white/5 border border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="space-y-1.5 min-w-0">
+                <h3 className="font-medium text-white">
+                  Broadcast Remote Cache Wipe &amp; Update
+                </h3>
+                <p className="text-sm text-gray-400">
+                  Forces all browsers and installed PWAs (iOS, Android, Desktop) to unregister stale Service Workers, clear Cache Storage, and pull the latest frontend build automatically. Active user sessions stay signed in.
+                </p>
+                <div className="flex flex-wrap items-center gap-2 pt-1 text-xs">
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-blue-500/10 text-blue-300 border border-blue-500/20 font-mono">
+                    Cache Epoch: #{Number(settings.clientCacheEpoch) || 1}
+                  </span>
+                  <span className="text-gray-500">
+                    Last broadcast:{' '}
+                    <span className="text-gray-300">
+                      {settings.clientCacheEpochUpdatedAt
+                        ? new Date(settings.clientCacheEpochUpdatedAt).toLocaleString()
+                        : 'Never'}
+                    </span>
+                  </span>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleForceRenewAllClients}
+                disabled={renewingClients}
+                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-200 text-sm font-semibold transition-colors disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <RefreshCw size={16} className={renewingClients ? 'animate-spin' : ''} />
+                {renewingClients ? 'Broadcasting…' : 'Force Renew All Clients'}
+              </button>
             </div>
           </div>
         </BentoCard>

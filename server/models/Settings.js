@@ -154,6 +154,16 @@ const settingsSchema = new mongoose.Schema({
         type: Boolean,
         default: false,
     },
+    // Remote Client Cache Epoch — incremented by admins to force all browsers & PWAs
+    // to clear Service Workers + Cache Storage and pull the latest frontend build.
+    clientCacheEpoch: {
+        type: Number,
+        default: 1,
+    },
+    clientCacheEpochUpdatedAt: {
+        type: Date,
+        default: null,
+    },
 }, { timestamps: true });
 
 // Pre-save hook to encrypt password and set emailConfigured

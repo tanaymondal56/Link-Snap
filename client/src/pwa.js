@@ -4,14 +4,19 @@ const APP_BUILD_ID = typeof __APP_BUILD_ID__ !== 'undefined' ? __APP_BUILD_ID__ 
 const APP_BUILT_AT = typeof __APP_BUILT_AT__ !== 'undefined' ? __APP_BUILT_AT__ : null;
 const UPDATE_CHECK_THROTTLE_MS = 15 * 1000;
 const PERIODIC_UPDATE_INTERVAL_MS = 60 * 1000;
+const EPOCH_CHECK_THROTTLE_MS = 5 * 60 * 1000;
 const BUILD_META_TIMEOUT_MS = 5000;
+const CLIENT_CACHE_EPOCH_KEY = 'ls_client_cache_epoch';
 
 let updateSWFn = null;
 let swRegistration = null;
 let isRegistered = false;
 let listenersAttached = false;
 let lastUpdateCheckAt = 0;
+let lastEpochCheckAt = 0;
 let inflightCheckPromise = null;
+let silentBuildMigrationInFlight = false;
+let forceRenewTriggered = false;
 
 const watchedWorkers = new WeakSet();
 
@@ -133,14 +138,14 @@ const scheduleStaleCachePrune = () => {
  * Track an installing SW as it downloads & precaches the new build in the background.
  * As soon as it activates (skipWaiting:true), transition UI state to 'ready' for 0-delay reload.
  */
-const watchWorkerLifecycle = (worker) => {
+const watchWorkerLifecycle = (worker, { silent = false } = {}) => {
   if (!worker || watchedWorkers.has(worker)) return;
   watchedWorkers.add(worker);
 
   // Capture BEFORE activation: clients.claim() sets navigator.serviceWorker.controller
   // during activate, so checking inside statechange would falsely trigger on first-ever visits.
   const hadController = Boolean(navigator.serviceWorker?.controller);
-  if (!hadController) return;
+  if (!hadController || silent) return;
 
   if (worker.state === 'activated') {
     emitUpdateState({ status: 'ready' });
@@ -157,6 +162,99 @@ const watchWorkerLifecycle = (worker) => {
       emitUpdateState({ status: 'ready' });
     }
   });
+};
+
+/**
+ * Register the Service Worker with a build-scoped query string (`/sw.js?b=<buildId>`)
+ * and `updateViaCache: 'none'`. This bypasses any CDN/Cloudflare edge cache on bare `/sw.js`
+ * and guarantees the browser immediately installs the exact SW matching `buildId`.
+ */
+const registerBuildScopedSW = async (buildId) => {
+  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return null;
+  const swUrl =
+    buildId && buildId !== 'dev'
+      ? `/sw.js?b=${encodeURIComponent(buildId)}`
+      : '/sw.js';
+
+  const reg = await navigator.serviceWorker.register(swUrl, {
+    scope: '/',
+    updateViaCache: 'none',
+  });
+  swRegistration = reg;
+  return reg;
+};
+
+const getPublicConfigUrl = () => {
+  if (import.meta.env.PROD) return '/api/url/public-config';
+  const apiUrl = import.meta.env.VITE_API_URL;
+  return apiUrl ? `${apiUrl}/url/public-config` : 'http://localhost:5000/api/url/public-config';
+};
+
+/**
+ * Check the admin-controlled `clientCacheEpoch` from `/api/url/public-config`.
+ * If an admin triggered "Force Renew All Clients" (serverEpoch > localEpoch),
+ * atomically record the new epoch first (preventing any loop) and wipe SW + Cache Storage.
+ */
+const checkRemoteCacheEpoch = async (force = false) => {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined' || !navigator.onLine) return false;
+  if (forceRenewTriggered) return true;
+
+  const now = Date.now();
+  if (!force && now - lastEpochCheckAt < EPOCH_CHECK_THROTTLE_MS) return false;
+  lastEpochCheckAt = now;
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), BUILD_META_TIMEOUT_MS);
+
+  try {
+    const res = await fetch(getPublicConfigUrl(), {
+      method: 'GET',
+      cache: 'no-store',
+      headers: { Accept: 'application/json' },
+      signal: controller.signal,
+    });
+    clearTimeout(timeoutId);
+    if (!res.ok) return false;
+
+    const data = await res.json();
+    const serverEpoch = Number(data?.clientCacheEpoch);
+    if (!Number.isFinite(serverEpoch) || serverEpoch < 1) return false;
+
+    let localEpoch = 0;
+    try {
+      localEpoch = Number(localStorage.getItem(CLIENT_CACHE_EPOCH_KEY)) || 0;
+    } catch {
+      return false;
+    }
+
+    if (!localEpoch) {
+      // First visit on this device — seed epoch without forcing a reload
+      try {
+        localStorage.setItem(CLIENT_CACHE_EPOCH_KEY, String(serverEpoch));
+      } catch {
+        // Ignore storage errors
+      }
+      return false;
+    }
+
+    if (serverEpoch > localEpoch) {
+      // Only trigger forced reload if persisting the new epoch succeeds (prevents reload loops in restricted storage)
+      try {
+        localStorage.setItem(CLIENT_CACHE_EPOCH_KEY, String(serverEpoch));
+      } catch {
+        return false;
+      }
+      forceRenewTriggered = true;
+      console.log(`[PWA] Remote cache renewal epoch #${serverEpoch} detected — renewing caches`);
+      await forceClearCacheAndRenew();
+      return true;
+    }
+
+    return false;
+  } catch {
+    clearTimeout(timeoutId);
+    return false;
+  }
 };
 
 /**
@@ -206,25 +304,39 @@ export const checkForPWAUpdate = (force = false) => {
 
   inflightCheckPromise = (async () => {
     try {
+      // 1. Check if admin triggered a global remote cache renewal epoch
+      const renewed = await checkRemoteCacheEpoch(force);
+      if (renewed) return;
+
+      // 2. Check live edge /build-meta.json against compiled __APP_BUILD_ID__
       const meta = await fetchRemoteBuildMeta();
 
       if (meta && meta.buildId !== APP_BUILD_ID) {
-        // Fresh deployment confirmed on edge — show update pill immediately & pull SW in background
+        // Fresh deployment confirmed on edge — show update pill immediately & pull build-scoped SW
         emitUpdateState({
-          status: swRegistration ? 'downloading' : 'ready',
+          status: 'serviceWorker' in navigator ? 'downloading' : 'ready',
           remoteBuildId: meta.buildId,
           remoteVersion: meta.version || null,
         });
 
-        if (swRegistration) {
-          let updateOk = true;
+        if ('serviceWorker' in navigator) {
+          let reg = null;
           try {
-            await swRegistration.update();
+            // Register `/sw.js?b=<newBuildId>` so Cloudflare's edge cache on bare `/sw.js` is bypassed
+            reg = await registerBuildScopedSW(meta.buildId);
           } catch {
-            updateOk = false;
+            // Fallback to existing registration update if register fails
+            if (swRegistration) {
+              try {
+                await swRegistration.update();
+                reg = swRegistration;
+              } catch {
+                reg = null;
+              }
+            }
           }
 
-          if (!updateOk) {
+          if (!reg) {
             // Network blip while pulling sw.js — revert to idle so next check retries cleanly
             updateState = { status: 'idle', remoteBuildId: null, remoteVersion: null };
             if (typeof window !== 'undefined') {
@@ -233,10 +345,10 @@ export const checkForPWAUpdate = (force = false) => {
             return;
           }
 
-          if (swRegistration.installing) {
-            watchWorkerLifecycle(swRegistration.installing);
-          } else if (swRegistration.waiting) {
-            watchWorkerLifecycle(swRegistration.waiting);
+          if (reg.installing) {
+            watchWorkerLifecycle(reg.installing);
+          } else if (reg.waiting) {
+            watchWorkerLifecycle(reg.waiting);
             emitUpdateState({ status: 'ready' });
           } else {
             // New SW already finished installing & activating in the background
@@ -246,7 +358,35 @@ export const checkForPWAUpdate = (force = false) => {
         return;
       }
 
-      // If buildId matches (or in dev/fallback), only force a SW check on explicit startup/online triggers
+      // 3. Hard-refresh recovery: if the user hard-reloaded into the latest build (`meta.buildId === APP_BUILD_ID`),
+      // but the active SW is STILL an older/bare `/sw.js` without `?b=<APP_BUILD_ID>`, silently upgrade the SW
+      // so the next normal reload never reverts back to an older precached index.html!
+      if (
+        import.meta.env.PROD &&
+        APP_BUILD_ID !== 'dev' &&
+        swRegistration &&
+        !silentBuildMigrationInFlight
+      ) {
+        const expectedQuery = `b=${encodeURIComponent(APP_BUILD_ID)}`;
+        const activeUrl = swRegistration.active?.scriptURL || '';
+        const installingUrl = swRegistration.installing?.scriptURL || '';
+        if (!activeUrl.includes(expectedQuery) && !installingUrl.includes(expectedQuery)) {
+          silentBuildMigrationInFlight = true;
+          try {
+            const migratedReg = await registerBuildScopedSW(APP_BUILD_ID);
+            if (migratedReg?.installing) {
+              watchWorkerLifecycle(migratedReg.installing, { silent: true });
+            }
+          } catch {
+            // Ignore transient errors
+          } finally {
+            silentBuildMigrationInFlight = false;
+          }
+          return;
+        }
+      }
+
+      // If buildId matches and SW is already on this build, only force update check on explicit startup/online
       if (force && swRegistration) {
         await swRegistration.update().catch(() => {});
       }
@@ -314,6 +454,16 @@ export const initPWA = () => {
     updateSWFn = registerSW({
       immediate: true,
       onNeedReload() {
+        // Ignore silent build-scoped SW migration when the newly activated SW matches the
+        // currently running APP_BUILD_ID (e.g. after a hard refresh replacing bare /sw.js)
+        const expectedQuery =
+          APP_BUILD_ID !== 'dev' ? `b=${encodeURIComponent(APP_BUILD_ID)}` : null;
+        if (
+          silentBuildMigrationInFlight ||
+          (expectedQuery && swRegistration?.active?.scriptURL?.includes(expectedQuery))
+        ) {
+          return;
+        }
         // Fired by vite-plugin-pwa (autoUpdate mode) once the newly deployed SW has
         // finished precaching & activating — next reload is instant from local cache.
         console.log('[PWA] New service worker activated and precached — ready for instant reload');
@@ -330,7 +480,7 @@ export const initPWA = () => {
         // Track any background SW download the moment Workbox/browser detects a changed sw.js
         registration.addEventListener('updatefound', () => {
           if (registration.installing) {
-            watchWorkerLifecycle(registration.installing);
+            watchWorkerLifecycle(registration.installing, { silent: silentBuildMigrationInFlight });
           }
         });
 
@@ -353,7 +503,7 @@ export const initPWA = () => {
  * then reload straight into the locally cached new frontend with 0 network delay.
  */
 export const updateAppServiceWorker = async (reloadPage = true) => {
-  const hadRemoteBuild = Boolean(updateState.remoteBuildId);
+  const targetBuildId = updateState.remoteBuildId;
   updateState = { status: 'idle', remoteBuildId: null, remoteVersion: null };
 
   if (typeof window === 'undefined') return;
@@ -371,11 +521,18 @@ export const updateAppServiceWorker = async (reloadPage = true) => {
   };
 
   try {
-    const reg = swRegistration || (await navigator.serviceWorker.getRegistration());
+    let reg = swRegistration || (await navigator.serviceWorker.getRegistration());
 
-    // If a new remote build was detected and no install is in flight yet, nudge reg.update()
-    // once so we never reload into a stale precached index.html.
-    if (reg && hadRemoteBuild && !reg.installing && !reg.waiting && navigator.onLine) {
+    // If a new remote build was detected, ensure the build-scoped SW (`/sw.js?b=<targetBuildId>`)
+    // is registered so we never reload into a stale edge-cached `/sw.js`.
+    if (targetBuildId && navigator.onLine) {
+      const expectedQuery = `b=${encodeURIComponent(targetBuildId)}`;
+      const activeUrl = reg?.active?.scriptURL || '';
+      const installingUrl = reg?.installing?.scriptURL || '';
+      if (!activeUrl.includes(expectedQuery) && !installingUrl.includes(expectedQuery)) {
+        reg = (await registerBuildScopedSW(targetBuildId).catch(() => reg)) || reg;
+      }
+    } else if (reg && !reg.installing && !reg.waiting && navigator.onLine) {
       await reg.update().catch(() => {});
     }
 

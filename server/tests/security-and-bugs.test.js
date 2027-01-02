@@ -470,6 +470,8 @@ describe('Phase 3 Cloudflare Turnstile verification & Url.qrCode cleanup', () =>
   it('removes dead Url.qrCode field and defaults Settings.turnstileAnonEnabled to false', () => {
     assert.equal(Url.schema.path('qrCode'), undefined);
     assert.equal(Settings.schema.path('turnstileAnonEnabled')?.options?.default, false);
+    assert.equal(Settings.schema.path('clientCacheEpoch')?.options?.default, 1);
+    assert.ok(Settings.schema.path('clientCacheEpochUpdatedAt'));
   });
 });
 

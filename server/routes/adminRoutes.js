@@ -11,6 +11,7 @@ import {
     updateUserRole,
     getSettings,
     updateSettings,
+    forceRenewClientCache,
     testEmailConfiguration,
     clearUrlCache,
     createUser,
@@ -99,6 +100,7 @@ router.put('/settings', updateSettings);
 router.patch('/settings', updateSettings);  // Support partial updates
 router.post('/settings/test-email', testEmailConfiguration);
 router.post('/settings/scan', triggerSafetyScan);
+router.post('/settings/force-cache-renew', forceRenewClientCache);
 
 // Cache
 router.post('/cache/clear', clearUrlCache);
