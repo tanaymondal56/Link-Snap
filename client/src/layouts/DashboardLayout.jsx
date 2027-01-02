@@ -19,6 +19,7 @@ import {
 import { cn } from '../utils/cn';
 import { getEffectiveTier } from '../utils/subscriptionUtils';
 import { applyTierTheme, TIER_BADGES } from '../utils/tierTheme';
+import { isBetaOrStagingHost, getBuildInfo } from '../pwa';
 
 import { Loader2 } from 'lucide-react';
 
@@ -389,6 +390,20 @@ const DashboardLayout = () => {
           >
             © {new Date().getFullYear()} Link Snap
           </p>
+          {isBetaOrStagingHost() && (
+            <Link
+              to="/dashboard/settings?tab=app"
+              onClick={() => setIsSidebarOpen(false)}
+              title={`Running build ${getBuildInfo().buildId} — click to open App & Cache diagnostics`}
+              className={cn(
+                'mt-1.5 flex items-center justify-center gap-1.5 text-[10px] font-mono text-violet-400/75 hover:text-violet-300 transition-colors',
+                isCollapsed ? 'lg:hidden' : ''
+              )}
+            >
+              <span className="w-1.5 h-1.5 rounded-full bg-violet-400/80" />
+              <span>beta · {getBuildInfo().shortHash}</span>
+            </Link>
+          )}
         </div>
       </aside>
 

@@ -48,21 +48,38 @@ import copyToClipboard from '../utils/clipboard';
 import { handleApiError } from '../utils/errorHandler';
 import IdBadge from '../components/ui/IdBadge';
 const SubscriptionCard = lazy(() => import('../components/subscription/SubscriptionCard'));
+const BetaPwaDiagnosticsPanel = lazy(
+  () => import('../components/settings/BetaPwaDiagnosticsPanel')
+);
 import { getEffectiveTier } from '../utils/subscriptionUtils';
 import { SettingsSkeleton } from '../components/ui/Skeletons';
 import AppDialog from '../components/ui/AppDialog';
+import { isBetaOrStagingHost } from '../pwa';
 
 const SettingsPage = () => {
   const { setUser } = useAuth();
   const location = useLocation();
+  const isBetaEnv = isBetaOrStagingHost();
   const getInitialTab = () => {
     const searchParams = new URLSearchParams(location.search);
     if (location.state?.activeTab) return location.state.activeTab;
     if (searchParams.get('upgrade') === 'success') return 'subscription';
     if (searchParams.get('tab') === 'subscription') return 'subscription';
+    if (isBetaEnv && searchParams.get('tab') === 'app') return 'app';
     return 'profile';
   };
   const [activeTab, setActiveTab] = useState(getInitialTab());
+
+  // Sync tab when navigating to /dashboard/settings?tab=... while already on SettingsPage
+  useEffect(() => {
+    const searchParams = new URLSearchParams(location.search);
+    const tabParam = searchParams.get('tab');
+    if (tabParam === 'subscription') {
+      setActiveTab('subscription');
+    } else if (isBetaEnv && tabParam === 'app') {
+      setActiveTab('app');
+    }
+  }, [location.search, isBetaEnv]);
   const [profile, setProfile] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
@@ -607,6 +624,24 @@ const SettingsPage = () => {
               Subscription
             </span>
           </button>
+          {isBetaEnv && (
+            <button
+              onClick={() => setActiveTab('app')}
+              className={`shrink-0 px-4 py-3 text-sm font-medium transition-colors border-b-2 -mb-px ${
+                activeTab === 'app' ? '' : 'border-transparent opacity-60 hover:opacity-100'
+              }`}
+              style={
+                activeTab === 'app'
+                  ? { color: 'var(--heading-color)', borderBottomColor: 'var(--accent-from)' }
+                  : { color: 'var(--subtext-color)' }
+              }
+            >
+              <span className="flex items-center gap-2">
+                <RefreshCw size={16} />
+                App & Cache
+              </span>
+            </button>
+          )}
           {/* Spacer for right fade */}
           <div className="w-8 shrink-0 sm:hidden" />
         </div>
@@ -1357,6 +1392,16 @@ const SettingsPage = () => {
             )}
           </div>
         </div>
+      )}
+      {/* Beta/Staging App & Cache Diagnostics Tab */}
+      {isBetaEnv && activeTab === 'app' && (
+        <Suspense
+          fallback={
+            <div className="glass-card rounded-2xl p-6 border border-white/10 h-64 animate-pulse" />
+          }
+        >
+          <BetaPwaDiagnosticsPanel />
+        </Suspense>
       )}
       {/* Confirmation Modal (top-layer AppDialog) */}
       <AppDialog

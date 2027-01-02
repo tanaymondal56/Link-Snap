@@ -13,6 +13,7 @@ export default defineConfig([
       globals: {
         ...globals.browser,
         __APP_BUILD_ID__: 'readonly',
+        __APP_BUILT_AT__: 'readonly',
       },
       parserOptions: {
         ecmaVersion: 'latest',

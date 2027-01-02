@@ -44,7 +44,7 @@ const preserveCfAsync = () => ({
 
 // Emit lightweight static build-meta.json (~80 bytes) served directly from Cloudflare Pages edge
 // so open clients detect fresh deployments immediately without hitting the origin API.
-const emitBuildMeta = (buildId, version) => ({
+const emitBuildMeta = (buildId, version, builtAt) => ({
   name: 'emit-build-meta',
   generateBundle() {
     this.emitFile({
@@ -53,7 +53,7 @@ const emitBuildMeta = (buildId, version) => ({
       source: JSON.stringify({
         buildId,
         version,
-        builtAt: new Date().toISOString(),
+        builtAt,
       }),
     });
   },
@@ -63,6 +63,7 @@ const emitBuildMeta = (buildId, version) => ({
 export default defineConfig(async ({ mode }) => {
   // Dev-only plugins loaded conditionally
   const isDev = mode !== 'production'
+  const appBuiltAt = new Date().toISOString()
   const appBuildId = isDev
     ? 'dev'
     : `${clientPkg.version}-${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}`
@@ -88,6 +89,7 @@ export default defineConfig(async ({ mode }) => {
   return {
     define: {
       __APP_BUILD_ID__: JSON.stringify(appBuildId),
+      __APP_BUILT_AT__: JSON.stringify(appBuiltAt),
     },
     resolve: {
       alias: mode !== 'development' ? [
@@ -108,7 +110,7 @@ export default defineConfig(async ({ mode }) => {
     plugins: [
       htmlEnvFallback(),
       preserveCfAsync(),
-      emitBuildMeta(appBuildId, clientPkg.version),
+      emitBuildMeta(appBuildId, clientPkg.version, appBuiltAt),
       tailwindcss(),
       react({
         // React Compiler (stable, React 19): auto-memoization at build time —
@@ -152,6 +154,7 @@ export default defineConfig(async ({ mode }) => {
             '**/assets/admin-components-*.js',
             '**/assets/DeviceManagement-*.js',
             '**/assets/ChangelogManager-*.js',
+            '**/assets/BetaPwaDiagnosticsPanel-*.js',
             '**/assets/chart-vendor-*.js',
             '**/assets/EasterEgg*-*.js',
           ],
